@@ -1,5 +1,6 @@
 needsPackage "NumericalAlgebraicGeometry";
 needsPackage "LLLBases";
+needsPackage "Msolve";
 load "ExampleSystems.m2";
 load "ToyExamples.m2";
 
@@ -244,7 +245,8 @@ componentRepresentation = method(Options => {
     RefinementBits => 300, RefinementTolerance => 10^(-70),
     RefinementIterations => 60, LinearFormSeed => 29,
     LinearFormCoefficientBound => 13, LinearFormAttempts => 100,
-    ClusterTolerance => 10^(-6), DecompositionSoftware => M2engine,
+    ClusterTolerance => 10^(-6), ComputeSliceMultiplicities => true,
+    DecompositionSoftware => M2engine,
     PrintResults => true
     });
 
@@ -252,7 +254,9 @@ componentRepresentation (WitnessSet,PolynomialRing) := o -> (W,inputRing) -> (
     (refinedW,cachedMultiplicities,singularFlags) := prepareWitnessSet(W,o);
     witnessPoints := toList points refinedW;
     (sliceMultiplicities,rawSliceSolutions,clusteredSliceSolutions) :=
-        sliceSolutionsWithMultiplicity(refinedW,singularFlags,o);
+        if o.ComputeSliceMultiplicities then
+            sliceSolutionsWithMultiplicity(refinedW,singularFlags,o)
+        else (toList apply(#witnessPoints, i -> 1),{},{});
     (linearCoefficients,values,clusters) := chooseSeparatingLinearForm(
         witnessPoints,sliceMultiplicities,o);
     multiplicities := toList apply(values, beta ->
@@ -318,56 +322,6 @@ componentRepresentation (WitnessSet,PolynomialRing) := o -> (W,inputRing) -> (
         },(a,b)->b)
     );
 
------------------------------------------------------------------------------
--- Full numerical decomposition
------------------------------------------------------------------------------
-
-hybridDecomposition = method(Options => {
-    RelationScale => 10^60, RelationTolerance => 10^(-12),
-    RelationMaxHeight => 10^30, RefineWitnessPoints => true,
-    RefinementBits => 300, RefinementTolerance => 10^(-70),
-    RefinementIterations => 60, LinearFormSeed => 29,
-    LinearFormCoefficientBound => 13, LinearFormAttempts => 100,
-    ClusterTolerance => 10^(-6), SeparateComponents => true,
-    DecompositionSoftware => M2engine, DecompositionOutput => Singular,
-    PrintResults => true
-    });
-
-hybridDecomposition Ideal := o -> I -> (
-    R := ring I;
-    if coefficientRing R =!= QQ then
-        error "expected an ideal in a polynomial ring over QQ";
-    V := regeneration(I_*,Software => o.DecompositionSoftware,
-        Output => o.DecompositionOutput);
-    dimensions := sort select(keys V, d -> class d === ZZ);
-    byDimension := new MutableHashTable;
-    scan(dimensions, d -> (
-        Ws := if o.SeparateComponents then
-            flatten apply(V#d, W -> decompose W) else V#d;
-        byDimension#d = apply(#Ws, componentIndex -> (
-            record := componentRepresentation(Ws#componentIndex,R,
-                RelationScale => o.RelationScale,
-                RelationTolerance => o.RelationTolerance,
-                RelationMaxHeight => o.RelationMaxHeight,
-                RefineWitnessPoints => o.RefineWitnessPoints,
-                RefinementBits => o.RefinementBits,
-                RefinementTolerance => o.RefinementTolerance,
-                RefinementIterations => o.RefinementIterations,
-                LinearFormSeed => o.LinearFormSeed + d + componentIndex,
-                LinearFormCoefficientBound => o.LinearFormCoefficientBound,
-                LinearFormAttempts => o.LinearFormAttempts,
-                ClusterTolerance => o.ClusterTolerance,
-                DecompositionSoftware => o.DecompositionSoftware,
-                PrintResults => o.PrintResults);
-            merge(record,new HashTable from {"ComponentIndex"=>componentIndex},(a,b)->b)
-            ));
-        ));
-    new HashTable from {
-        "InputIdeal" => I, "NumericalVariety" => V,
-        "Dimensions" => dimensions, "ByDimension" => byDimension
-        }
-    );
-
 -- Direct witness-set tests on the explicitly solved toy examples
 -----------------------------------------------------------------------------
 
@@ -397,6 +351,43 @@ solveRUR = result -> (
             evaluateUnivariateAt(coordinateRecord#"Numerator",beta) /
                 (coordinateRecord#"Denominator"*derivativeValue))}
         ))
+    );
+
+verifyRUR = (system,result) -> (
+    polynomials := if class system === Ideal then system_* else system;
+    if #polynomials == 0 then error "verifyRUR expects a nonempty polynomial system";
+    if not result#?"Reconstructed" or not result#"Reconstructed" then
+        error "verifyRUR expects a reconstructed RUR";
+    R := ring first polynomials;
+    if any(polynomials, p -> ring p =!= R) then
+        error "all input polynomials must belong to the same ring";
+    if numgens R != #(result#"CoordinateRepresentations") then
+        error "the RUR and polynomial system have different numbers of variables";
+
+    P := QQ(monoid[Variables => 1, VariableBaseName => "T"]);
+    T := (gens P)#0;
+    moveUnivariatePolynomial := g ->
+        (map(P,ring g,{T})) g;
+    f := moveUnivariatePolynomial(result#"f");
+    fPrime := diff(T,f);
+    coordinateFunctions := apply(result#"CoordinateRepresentations", h ->
+        moveUnivariatePolynomial(h#"Numerator") /
+            (promote(h#"Denominator",P) * fPrime));
+    K := frac P;
+    substitution := map(K,R,apply(coordinateFunctions, g -> sub(g,K)));
+    substitutedPolynomials := apply(polynomials, p -> substitution p);
+    clearedNumerators := apply(substitutedPolynomials, numerator);
+    remainders := apply(clearedNumerators, q -> q % f);
+    verified := all(remainders, q -> q == 0);
+    new HashTable from {
+        "Verified" => verified,
+        "f" => f,
+        "fPrime" => fPrime,
+        "CoordinateFunctions" => coordinateFunctions,
+        "SubstitutedPolynomials" => substitutedPolynomials,
+        "ClearedNumerators" => clearedNumerators,
+        "Remainders" => remainders
+        }
     );
 
 samePointSets = (leftPoints,rightPoints,tolerance) -> (
@@ -507,6 +498,390 @@ complexWitnessSetForDecomposition = (I,H,slicePoints) -> (
     witnessSet(complexI,complexH,slicePoints)
     );
 
+randomSquareSubsystem = (I,d,seed,coefficientBound) -> (
+    R := ring I;
+    numberOfEquations := numgens R - d;
+    inputPolynomials := I_*;
+    if #inputPolynomials < numberOfEquations then
+        error "the system has fewer equations than its supplied codimension";
+    setRandomSeed seed;
+    ideal apply(numberOfEquations, j -> (
+        f := sum(#inputPolynomials, i ->
+            random(-coefficientBound,coefficientBound)*inputPolynomials#i);
+        if f == 0 then inputPolynomials#(j % #inputPolynomials)
+        else f / leadCoefficient f
+        ))
+    );
+
+rationalSliceParameterization = H -> (
+    R := ring H;
+    d := numgens H;
+    n := numgens R;
+    if d == 0 then return new HashTable from {
+        "ParameterRing" => R, "Map" => map(R,R), "Images" => toList gens R,
+        "PivotVariables" => {}, "FreeVariables" => toList(0..n-1)
+        };
+    A := matrix apply(d, j -> apply(n, i ->
+        lift(coefficient((gens R)#i,H_j),QQ)));
+    b := matrix apply(d, j -> {lift(coefficient(1_R,H_j),QQ)});
+    pivotChoices := select(subsets(n,d), pivots ->
+        det matrix apply(d, j -> apply(d, k -> A_(j,pivots#k))) != 0);
+    if #pivotChoices == 0 then error "the slicing hyperplanes are dependent";
+    pivots := first pivotChoices;
+    freeVariables := select(toList(0..n-1), i -> not member(i,pivots));
+    pivotMatrix := matrix apply(d, j -> apply(d, k -> A_(j,pivots#k)));
+    S := QQ(monoid[
+        Variables => n-d,
+        VariableBaseName => "sliceVariable"]);
+    parameters := gens S;
+    rightHandSide := matrix apply(d, j -> {
+        promote(b_(j,0),S) + sum(n-d, k ->
+            promote(A_(j,freeVariables#k),S)*parameters#k)
+        });
+    pivotExpressions := -sub(inverse pivotMatrix,S)*rightHandSide;
+    images := apply(n, i -> if member(i,pivots) then
+        pivotExpressions_(position(pivots,j -> j == i),0)
+        else parameters#(position(freeVariables,j -> j == i)));
+    phi := map(S,R,images);
+    if any(H_*, h -> phi h != 0) then
+        error "failed to parameterize the rational slice";
+    new HashTable from {
+        "ParameterRing" => S, "Map" => phi, "Images" => images,
+        "PivotVariables" => pivots, "FreeVariables" => freeVariables
+        }
+    );
+
+liftSlicePoint = (parameterization,p) -> (
+    S := parameterization#"ParameterRing";
+    parameters := gens S;
+    parameterCoordinates := coordinates p;
+    substitutions := apply(numgens S, i ->
+        parameters#i => parameterCoordinates#i);
+    point {apply(parameterization#"Images", q -> sub(q,substitutions))}
+    );
+
+saveTopDimensionalWitnessData = (d,H,squareSubsystem,witnessPoints,
+    normalizedResiduals,path) -> (
+    output := openOut path;
+    output << "-- Numerical top-dimensional slice checkpoint; load the source system first." << endl;
+    output << "SavedTopDimensionalDimension = " << toExternalString d << ";" << endl;
+    output << "SavedTopDimensionalHyperplanes = ideal " <<
+        toExternalString(H_*) << ";" << endl;
+    output << "SavedTopDimensionalSquareSubsystem = ideal " <<
+        toExternalString(squareSubsystem_*) << ";" << endl;
+    output << "SavedTopDimensionalWitnessPointCoordinates = " <<
+        toExternalString apply(witnessPoints, coordinates) << ";" << endl;
+    output << "SavedTopDimensionalNormalizedResiduals = " <<
+        toExternalString normalizedResiduals << ";" << endl;
+    close output;
+    path
+    );
+
+printComponentRootsWithMultiplicities = (componentIndex,result) -> (
+    rootsWithMultiplicities := apply(#(result#"ProjectedValues"), j ->
+        ((result#"ProjectedValues")#j,(result#"Multiplicities")#j));
+    oldPrintingPrecision := printingPrecision;
+    printingPrecision = 20;
+    print("component " | toString componentIndex |
+        " projected roots and multiplicities:");
+    scan(rootsWithMultiplicities, rootData ->
+        print("  root = " | toString(rootData#0) |
+            ", multiplicity = " | toString(rootData#1)));
+    printingPrecision = oldPrintingPrecision;
+    rootsWithMultiplicities
+    );
+
+topDimensionalRUR = method(Options => {
+    RelationScale => 10^60, RelationTolerance => 10^(-12),
+    RelationMaxHeight => 10^30, RefineWitnessPoints => true,
+    SolvePrecision => 100,
+    RefinementBits => 300, RefinementTolerance => 10^(-70),
+    RefinementIterations => 60, LinearFormSeed => 29,
+    LinearFormCoefficientBound => 13, LinearFormAttempts => 100,
+    ClusterTolerance => 10^(-6), CandidateTolerance => 10^(-20),
+    AcceptanceTolerance => 10^(-45),
+    DecompositionSoftware => M2engine,
+    SliceSeed => 0, SliceCoefficientBound => 5,
+    EquationSeed => 1, EquationCoefficientBound => 5,
+    DecompositionSeed => 0, Hyperplanes => null, SlicePoints => null,
+    ComponentPointGroups => null,
+    NumericalDataPath => null,
+    PrintResults => true
+    });
+
+topDimensionalRUR (Ideal,ZZ) := o -> (I,d) -> (
+    totalStartTime := cpuTime();
+    setupStartTime := cpuTime();
+    R := ring I;
+    if coefficientRing R =!= QQ then
+        error "topDimensionalRUR expects a system over QQ";
+    if d < 0 or d > numgens R then
+        error "the supplied dimension is outside the ambient range";
+    H := if o.Hyperplanes === null then
+        randomRationalHyperplanes(R,d,o.SliceSeed,o.SliceCoefficientBound)
+        else o.Hyperplanes;
+    if class H =!= Ideal or ring H =!= R then
+        error "Hyperplanes must be an ideal in the input ring";
+    if numgens H != d or any(H_*, h -> first degree h != 1) then
+        error "Hyperplanes must contain exactly d linear polynomials";
+
+    squareSubsystem := randomSquareSubsystem(I,d,
+        o.EquationSeed,o.EquationCoefficientBound);
+    sliceSystem := polySystem(squareSubsystem_* | H_*);
+    sliceParameterization := rationalSliceParameterization H;
+    reducedSquareSystem := apply(squareSubsystem_*, f ->
+        (sliceParameterization#"Map") f);
+    normalizedInputPolynomials := apply(I_*, f -> f / leadCoefficient f);
+    setupSeconds := cpuTime() - setupStartTime;
+
+    solutionStartTime := cpuTime();
+    numericalSolveSeconds := 0;
+    candidateFilteringSeconds := 0;
+    initialSlicePoints := if o.SlicePoints === null then (
+        numericalSolveStartTime := cpuTime();
+        rawParameterSolutions := solveSystem(reducedSquareSystem,
+            Software => o.DecompositionSoftware,
+            Precision => o.SolvePrecision);
+        numericalSolveSeconds = cpuTime() - numericalSolveStartTime;
+        candidateFilteringStartTime := cpuTime();
+        clusteredParameterSolutions := toList solutionsWithMultiplicity(
+            rawParameterSolutions,Tolerance => o.ClusterTolerance);
+        liftedSolutions := apply(clusteredParameterSolutions, p ->
+            liftSlicePoint(sliceParameterization,p));
+        approximateCandidates := select(liftedSolutions, p ->
+            all(normalizedInputPolynomials | H_*, f ->
+                toyPolynomialResidual(f,p) < o.CandidateTolerance));
+        if o.PrintResults then print("square-subsystem candidates = " |
+            toString(#liftedSolutions) | ", candidates on the full system = " |
+            toString(#approximateCandidates));
+        refinedCandidates := apply(approximateCandidates, p -> refine(sliceSystem,p,
+            Software => o.DecompositionSoftware,
+            Bits => o.RefinementBits,
+            ErrorTolerance => o.RefinementTolerance,
+            ResidualTolerance => o.RefinementTolerance,
+            Iterations => o.RefinementIterations));
+        acceptedCandidates := select(refinedCandidates, p ->
+            all(normalizedInputPolynomials | H_*, f ->
+                toyPolynomialResidual(f,p) < o.AcceptanceTolerance));
+        candidateFilteringSeconds = cpuTime() - candidateFilteringStartTime;
+        acceptedCandidates
+        ) else toList o.SlicePoints;
+    solutionSeconds := cpuTime() - solutionStartTime;
+    if #initialSlicePoints == 0 then
+        error "the supplied top-dimensional slice has no witness points";
+
+    witnessRefinementStartTime := cpuTime();
+    refinedSlicePoints := if o.RefineWitnessPoints then
+        apply(initialSlicePoints, p -> refine(sliceSystem,p,
+            Software => o.DecompositionSoftware,
+            Bits => o.RefinementBits,
+            ErrorTolerance => o.RefinementTolerance,
+            ResidualTolerance => o.RefinementTolerance,
+            Iterations => o.RefinementIterations))
+        else initialSlicePoints;
+    normalizedResiduals := apply(refinedSlicePoints, p ->
+        apply(normalizedInputPolynomials | H_*, f ->
+            toyPolynomialResidual(f,p)));
+    if o.NumericalDataPath =!= null then
+        saveTopDimensionalWitnessData(d,H,squareSubsystem,
+            refinedSlicePoints,normalizedResiduals,o.NumericalDataPath);
+    witnessRefinementSeconds := cpuTime() - witnessRefinementStartTime;
+
+    decompositionStartTime := cpuTime();
+    normalizedIdeal := ideal normalizedInputPolynomials;
+    complexWitnessSet := complexWitnessSetForDecomposition(
+        normalizedIdeal,H,refinedSlicePoints);
+    numericalComponents := if o.ComponentPointGroups === null then (
+        setRandomSeed o.DecompositionSeed;
+        decompose complexWitnessSet
+        ) else (
+        groups := o.ComponentPointGroups;
+        expectedIndices := toList(0..(#refinedSlicePoints-1));
+        if sort flatten groups != expectedIndices then
+            error "ComponentPointGroups must partition the witness-point indices";
+        apply(groups, group -> (
+            W := witnessSet(complexWitnessSet#Equations,
+                complexWitnessSet#Slice,(points complexWitnessSet)_group);
+            declareIrreducible W;
+            W
+            ))
+        );
+    decompositionSeconds := cpuTime() - decompositionStartTime;
+
+    componentRURs := apply(#numericalComponents, componentIndex -> (
+        componentStartTime := cpuTime();
+        numericalComponent := numericalComponents#componentIndex;
+        componentPoints := toList points numericalComponent;
+        componentRefinementStartTime := cpuTime();
+        refinedComponentPoints := if o.RefineWitnessPoints then
+            apply(componentPoints, p -> refine(sliceSystem,p,
+                Software => o.DecompositionSoftware,
+                Bits => o.RefinementBits,
+                ErrorTolerance => o.RefinementTolerance,
+                ResidualTolerance => o.RefinementTolerance,
+                Iterations => o.RefinementIterations))
+            else componentPoints;
+        componentRefinementSeconds := cpuTime() - componentRefinementStartTime;
+
+        witnessSetConstructionStartTime := cpuTime();
+        rationalWitnessSet := witnessSet(I,H,refinedComponentPoints);
+        declareIrreducible rationalWitnessSet;
+        witnessSetConstructionSeconds := cpuTime() -
+            witnessSetConstructionStartTime;
+
+        reconstructionStartTime := cpuTime();
+        result := componentRepresentation(rationalWitnessSet,R,
+            RelationScale => o.RelationScale,
+            RelationTolerance => o.RelationTolerance,
+            RelationMaxHeight => o.RelationMaxHeight,
+            RefineWitnessPoints => false,
+            RefinementBits => o.RefinementBits,
+            RefinementTolerance => o.RefinementTolerance,
+            RefinementIterations => o.RefinementIterations,
+            LinearFormSeed => o.LinearFormSeed + componentIndex,
+            LinearFormCoefficientBound => o.LinearFormCoefficientBound,
+            LinearFormAttempts => o.LinearFormAttempts,
+            ClusterTolerance => o.ClusterTolerance,
+            ComputeSliceMultiplicities => false,
+            DecompositionSoftware => o.DecompositionSoftware,
+            PrintResults => o.PrintResults);
+        reconstructionSeconds := cpuTime() - reconstructionStartTime;
+        rootsWithMultiplicities := apply(#(result#"ProjectedValues"), j ->
+            ((result#"ProjectedValues")#j,(result#"Multiplicities")#j));
+        if o.PrintResults then rootsWithMultiplicities =
+            printComponentRootsWithMultiplicities(componentIndex,result);
+        result = merge(result,new HashTable from {
+            "RootsWithMultiplicities" => rootsWithMultiplicities
+            },(a,b) -> b);
+        if not result#"Reconstructed" then (
+            componentTotalSeconds := cpuTime() - componentStartTime;
+            componentTimings := new HashTable from {
+                "PointRefinement" => componentRefinementSeconds,
+                "WitnessSetConstruction" => witnessSetConstructionSeconds,
+                "RURReconstruction" => reconstructionSeconds,
+                "SymbolicVerification" => 0,
+                "Total" => componentTotalSeconds
+                };
+            if o.PrintResults then print("component " |
+                toString componentIndex | " timings (CPU seconds): " |
+                toString componentTimings);
+            return merge(result,new HashTable from {
+                "ComponentIndex" => componentIndex,
+                "SystemVerification" => null,
+                "SliceVerification" => null,
+                "SymbolicallyVerified" => false,
+                "Timings" => componentTimings
+                },(a,b) -> b)
+            );
+
+        verificationStartTime := cpuTime();
+        systemVerification := verifyRUR(I,result);
+        sliceVerification := verifyRUR(I_* | H_*,result);
+        verificationSeconds := cpuTime() - verificationStartTime;
+        componentTotalSeconds = cpuTime() - componentStartTime;
+        componentTimings = new HashTable from {
+            "PointRefinement" => componentRefinementSeconds,
+            "WitnessSetConstruction" => witnessSetConstructionSeconds,
+            "RURReconstruction" => reconstructionSeconds,
+            "SymbolicVerification" => verificationSeconds,
+            "Total" => componentTotalSeconds
+            };
+        if o.PrintResults then print("component " |
+            toString componentIndex | " timings (CPU seconds): " |
+            toString componentTimings);
+        merge(result,new HashTable from {
+            "ComponentIndex" => componentIndex,
+            "SystemVerification" => systemVerification,
+            "SliceVerification" => sliceVerification,
+            "SymbolicallyVerified" =>
+                systemVerification#"Verified" and sliceVerification#"Verified",
+            "Timings" => componentTimings
+            },(a,b) -> b)
+        ));
+
+    reconstructionTotalSeconds := sum apply(componentRURs, result ->
+        (result#"Timings")#"RURReconstruction");
+    verificationTotalSeconds := sum apply(componentRURs, result ->
+        (result#"Timings")#"SymbolicVerification");
+    totalSeconds := cpuTime() - totalStartTime;
+    timings := new HashTable from {
+        "Setup" => setupSeconds,
+        "NumericalSolution" => numericalSolveSeconds,
+        "CandidateFilteringAndInitialRefinement" => candidateFilteringSeconds,
+        "SolutionAndFiltering" => solutionSeconds,
+        "WitnessRefinementAndCheckpoint" => witnessRefinementSeconds,
+        "NumericalDecomposition" => decompositionSeconds,
+        "RURReconstruction" => reconstructionTotalSeconds,
+        "SymbolicVerification" => verificationTotalSeconds,
+        "Components" => componentRURs / (result -> result#"Timings"),
+        "Total" => totalSeconds
+        };
+    if o.PrintResults then print("top-dimensional RUR timings (CPU seconds): " |
+        toString timings);
+    new HashTable from {
+        "InputIdeal" => I,
+        "Dimension" => d,
+        "Hyperplanes" => H,
+        "SquareSubsystem" => squareSubsystem,
+        "SliceParameterization" => sliceParameterization,
+        "WitnessPoints" => refinedSlicePoints,
+        "NormalizedResiduals" => normalizedResiduals,
+        "NumericalComponents" => numericalComponents,
+        "DecompositionMethod" => if o.ComponentPointGroups === null
+            then "Monodromy" else "ProvidedPointGroups",
+        "ComponentRURs" => componentRURs,
+        "Timings" => timings,
+        "Verified" => all(componentRURs, result ->
+            result#?"SymbolicallyVerified" and result#"SymbolicallyVerified")
+        }
+    );
+
+saveTopDimensionalRURData = (result,path) -> (
+    output := openOut path;
+    output << "-- Generated by saveTopDimensionalRURData; load the source system first." << endl;
+    output << "SavedTopDimensionalDimension = " <<
+        toExternalString(result#"Dimension") << ";" << endl;
+    output << "SavedTopDimensionalHyperplanes = ideal " <<
+        toExternalString((result#"Hyperplanes")_*) << ";" << endl;
+    output << "SavedTopDimensionalSquareSubsystem = ideal " <<
+        toExternalString((result#"SquareSubsystem")_*) << ";" << endl;
+    output << "SavedTopDimensionalWitnessPointCoordinates = " <<
+        toExternalString apply(result#"WitnessPoints", coordinates) << ";" << endl;
+    output << "SavedTopDimensionalNormalizedResiduals = " <<
+        toExternalString(result#"NormalizedResiduals") << ";" << endl;
+    output << "SavedTopDimensionalTimings = " <<
+        toExternalString(result#"Timings") << ";" << endl;
+    output << "SavedTopDimensionalComponentPointCoordinates = " <<
+        toExternalString apply(result#"NumericalComponents", W ->
+            apply(toList points W, coordinates)) << ";" << endl;
+    output << "SavedRURRing = QQ[T];" << endl;
+    P := QQ[T];
+    moveUnivariatePolynomial := g ->
+        (map(P,ring g,{(gens P)#0})) g;
+    savedRURs := apply(result#"ComponentRURs", component ->
+        new HashTable from {
+            "ComponentIndex" => component#"ComponentIndex",
+            "Degree" => component#"Degree",
+            "LinearFormCoefficients" => component#"LinearFormCoefficients",
+            "f" => if component#"f" === null then null
+                else moveUnivariatePolynomial(component#"f"),
+            "SquareFreePart" => if component#"SquareFreePart" === null then null
+                else moveUnivariatePolynomial(component#"SquareFreePart"),
+            "NumeratorPolynomials" => apply(component#"NumeratorPolynomials",
+                g -> if g === null then null else moveUnivariatePolynomial(g)),
+            "Denominators" => component#"Denominators",
+            "Reconstructed" => component#"Reconstructed",
+            "SymbolicallyVerified" => component#"SymbolicallyVerified",
+            "Timings" => component#"Timings"
+            });
+    output << "SavedTopDimensionalRURs = " <<
+        toExternalString savedRURs << ";" << endl;
+    output << "SavedTopDimensionalVerified = " <<
+        toExternalString(result#"Verified") << ";" << endl;
+    close output;
+    path
+    );
+
 printNumericalPointSet = (label,pointSet) -> (
     oldPrintingPrecision := printingPrecision;
     printingPrecision = 20;
@@ -553,75 +928,214 @@ testSys2449EquidimensionalComponents = () -> (
     assert(all(initialSlicePoints, p -> all(I_* | H_*, f ->
         toyPolynomialResidual(f,p) < 10^(-70))));
 
-    -- NAG's monodromy decomposition needs a complex coefficient ring for
-    -- its temporary slices.  The hyperplanes themselves remain rational,
-    -- and rational witness sets are rebuilt below for reconstruction.
-    complexWitnessSet := complexWitnessSetForDecomposition(
-        I,H,initialSlicePoints);
-    setRandomSeed 3011;
-    numericalComponents := decompose complexWitnessSet;
+    topResult := topDimensionalRUR(I,d,
+        Hyperplanes => H,
+        SlicePoints => initialSlicePoints,
+        DecompositionSeed => 3011,
+        PrintResults => true);
+    numericalComponents := topResult#"NumericalComponents";
     assert(#numericalComponents == 2);
     assert(sort apply(numericalComponents, degree) == {1,3});
     print("numerically grouped component degrees = " |
         toString sort apply(numericalComponents, degree));
 
-    componentResults := apply(#numericalComponents, componentIndex -> (
-        numericalComponent := numericalComponents#componentIndex;
-        componentDegree := degree numericalComponent;
+    componentResults := topResult#"ComponentRURs";
+    scan(componentResults, result -> (
+        componentDegree := result#"Degree";
         matchingComponents := select(topComponents, J ->
             degree J == componentDegree);
         assert(#matchingComponents == 1);
         J := first matchingComponents;
-        K := squareComponentIdeal J;
-        system := polySystem(K_* | H_*);
-        refinedPoints := apply(toList points numericalComponent, p ->
-            refine(system,p,
-                Software => M2engine,
-                Bits => 300,
-                ErrorTolerance => 10^(-70),
-                ResidualTolerance => 10^(-70),
-                Iterations => 60));
-        assert(#refinedPoints == componentDegree);
-        assert(all(refinedPoints, p -> all(I_* | H_*, f ->
-            toyPolynomialResidual(f,p) < 10^(-70))));
-
-        rationalWitnessSet := witnessSet(K,H,refinedPoints);
-        declareIrreducible rationalWitnessSet;
-        print("reconstructing Sys2449 component " |
-            toString(componentIndex+1) | " of degree " |
-            toString componentDegree);
-        result := componentRepresentation(
-            rationalWitnessSet,
-            R,
-            RefineWitnessPoints => false,
-            LinearFormSeed => 29 + componentIndex,
-            PrintResults => true);
         assert(result#"Reconstructed");
         assert(result#"Dimension" == d);
         assert(result#"Degree" == componentDegree);
+        assert(result#"SymbolicallyVerified");
 
         rurSolutions := solveRUR result;
+        refinedPoints := result#"WitnessPoints";
         printNumericalPointSet("numerical slice solutions",refinedPoints);
         printNumericalPointSet("numerical RUR solutions",rurSolutions);
         assert(samePointSets(rurSolutions,refinedPoints,10^(-20)));
         assert(all(rurSolutions, p -> all(I_* | H_*, f ->
             toyPolynomialResidual(f,p) < 10^(-20))));
-        result
         ));
+    assert(topResult#"Verified");
     print "Sys2449 equidimensional-component test completed";
+    merge(topResult,new HashTable from {"Example" => example},(a,b) -> b)
+    );
+
+testSteiner = () -> (
+    testStartTime := cpuTime();
+    needsPackage "Msolve";
+    load "../assets/examples/steiner.m2";
+    I := SteinerIdeal;
+    R := SteinerRing;
+
+    print "testing Steiner from scratch";
+    dimensionStartTime := cpuTime();
+    dimensionElapsedTiming := elapsedTiming msolveLeadMonomials(
+        I,Threads => 4,Verbosity => 0);
+    dimensionElapsedSeconds := dimensionElapsedTiming#0;
+    leadMonomials := dimensionElapsedTiming#1;
+    d := dim ideal leadMonomials;
+    dimensionSeconds := cpuTime() - dimensionStartTime;
+    assert(d == 2);
+    assert(d == SteinerDimension);
+
+    H := ideal(
+        3*z3+3*z4+z5+5*z6,
+        5*z2+3*z3-4*z4+z5-3*z6+5);
+    exactSliceRURStartTime := cpuTime();
+    exactSliceRURElapsedTiming := elapsedTiming msolveRUR(
+        I+H,Threads => 4,Verbosity => 0);
+    exactSliceRURElapsedSeconds := exactSliceRURElapsedTiming#0;
+    exactSliceRUR := exactSliceRURElapsedTiming#1;
+    exactSliceRURSeconds := cpuTime() - exactSliceRURStartTime;
+    exactF := exactSliceRUR#"findRootsUniPoly";
+    exactDegree := first degree exactF;
+    assert(exactSliceRUR#"degree" == 20);
+    assert(exactDegree == 4);
+    assert(#factor exactF == 1);
+
+    exactNumerators := take(
+        -exactSliceRUR#"numerator",numgens R);
+    exactCoordinateData := apply(exactNumerators, g ->
+        new HashTable from {
+            "Numerator" => g,
+            "Denominator" => 1,
+            "Reconstructed" => true
+            });
+    exactComponent := new HashTable from {
+        "Reconstructed" => true,
+        "f" => exactF,
+        "SquareFreePart" => exactF,
+        "CoordinateRepresentations" => exactCoordinateData
+        };
+    exactVerification := verifyRUR(I,exactComponent);
+    exactSliceVerification := verifyRUR(I_* | H_*,exactComponent);
+    assert(exactVerification#"Verified");
+    assert(exactSliceVerification#"Verified");
+
+    -- The irreducible exact projection polynomial puts all four reduced slice
+    -- points in one component group.  No saved points or saved RUR are used.
+    topElapsedTiming := elapsedTiming topDimensionalRUR(I,d,
+        Hyperplanes => H,
+        EquationSeed => 271828,
+        ComponentPointGroups => {toList(0..exactDegree-1)},
+        CandidateTolerance => 10^(-10),
+        AcceptanceTolerance => 10^(-45),
+        RelationScale => 10^40,
+        PrintResults => true);
+    topElapsedSeconds := topElapsedTiming#0;
+    topResult := topElapsedTiming#1;
+    assert(#(topResult#"WitnessPoints") == exactDegree);
+    assert(#(topResult#"ComponentRURs") == 1);
+    assert(topResult#"Verified");
+
+    numericalComponent := first topResult#"ComponentRURs";
+    assert(numericalComponent#"Degree" == exactDegree);
+    assert(numericalComponent#"SymbolicallyVerified");
+    exactPoints := solveRUR exactComponent;
+    numericalPoints := solveRUR numericalComponent;
+    assert(samePointSets(exactPoints,topResult#"WitnessPoints",10^(-20)));
+    assert(samePointSets(numericalPoints,topResult#"WitnessPoints",10^(-20)));
+    assert(samePointSets(exactPoints,numericalPoints,10^(-20)));
+    assert(all(exactPoints, p -> all(I_* | H_*, f ->
+        toyPolynomialResidual(f,p) < 10^(-20))));
+
+    print("Steiner from-scratch test completed: dimension " |
+        toString d | ", square-subsystem candidates filtered to " |
+        toString exactDegree | " points, exact and reconstructed RURs verified");
+    testTimings := new HashTable from {
+        "DimensionComputation" => dimensionSeconds,
+        "ExactSliceRUR" => exactSliceRURSeconds,
+        "TopDimensionalRUR" => topResult#"Timings",
+        "Total" => cpuTime() - testStartTime
+        };
+    elapsedTimings := new HashTable from {
+        "MsolveDimension" => dimensionElapsedSeconds,
+        "MsolveExactSliceRUR" => exactSliceRURElapsedSeconds,
+        "MsolveTotal" => dimensionElapsedSeconds + exactSliceRURElapsedSeconds,
+        "TopDimensionalRUR" => topElapsedSeconds,
+        "TopDimensionalRURToMsolveRURRatio" =>
+            topElapsedSeconds / exactSliceRURElapsedSeconds,
+        "TopDimensionalRURToMsolveTotalRatio" => topElapsedSeconds /
+            (dimensionElapsedSeconds + exactSliceRURElapsedSeconds)
+        };
+    print("Steiner test timings (CPU seconds): " | toString testTimings);
+    print("Steiner elapsed-time comparison (seconds): " |
+        toString elapsedTimings);
+    merge(topResult,new HashTable from {
+        "ExactSliceRUR" => exactSliceRUR,
+        "ExactComponent" => exactComponent,
+        "ExactVerification" => exactVerification,
+        "ExactSliceVerification" => exactSliceVerification,
+        "ExactRURPoints" => exactPoints,
+        "NumericalRURPoints" => numericalPoints,
+        "TestTimings" => testTimings,
+        "ElapsedTimings" => elapsedTimings
+        },(a,b) -> b)
+    );
+
+testSteinerRecordedRUR = () -> (
+    load "../assets/examples/steiner.m2";
+    load "../assets/examples/steiner-results.m2";
+
+    assert(SteinerDimension == 2);
+    assert(SavedTopDimensionalDimension == SteinerDimension);
+    assert(numgens SavedTopDimensionalHyperplanes == SteinerDimension);
+    assert(#SavedTopDimensionalWitnessPointCoordinates == 4);
+    assert(#SavedTopDimensionalComponentPointCoordinates == 1);
+    assert(#first SavedTopDimensionalComponentPointCoordinates == 4);
+    assert(SavedTopDimensionalTimings#?"NumericalSolution");
+    assert(SavedTopDimensionalTimings#?"RURReconstruction");
+    assert(SavedSteinerTestTimings#?"DimensionComputation");
+    assert(SavedSteinerElapsedTimings#?"MsolveExactSliceRUR");
+    assert(SavedSteinerElapsedTimings#?"TopDimensionalRUR");
+    assert(all(flatten SavedTopDimensionalNormalizedResiduals,
+        residual -> residual < 10^(-45)));
+    assert(SavedTopDimensionalVerified);
+
+    savedComponent := first SavedTopDimensionalRURs;
+    assert(savedComponent#"Degree" == 4);
+    coordinateData := apply(#(savedComponent#"NumeratorPolynomials"), i ->
+        new HashTable from {
+            "Numerator" => (savedComponent#"NumeratorPolynomials")#i,
+            "Denominator" => (savedComponent#"Denominators")#i,
+            "Reconstructed" => true
+            });
+    component := new HashTable from {
+        "Reconstructed" => true,
+        "f" => savedComponent#"f",
+        "SquareFreePart" => savedComponent#"SquareFreePart",
+        "CoordinateRepresentations" => coordinateData
+        };
+    verification := verifyRUR(SteinerIdeal,component);
+    sliceVerification := verifyRUR(
+        SteinerIdeal_* | SavedTopDimensionalHyperplanes_*,component);
+    assert(verification#"Verified");
+    assert(sliceVerification#"Verified");
+    assert(all(verification#"Remainders", remainder -> remainder == 0));
+    assert(all(sliceVerification#"Remainders", remainder -> remainder == 0));
+    print "recorded Steiner RUR verification completed";
     new HashTable from {
-        "Example" => example,
-        "Ideal" => I,
-        "Dimension" => d,
-        "Hyperplanes" => H,
-        "NumericalComponents" => numericalComponents,
-        "ComponentResults" => componentResults
+        "Dimension" => SteinerDimension,
+        "Hyperplanes" => SavedTopDimensionalHyperplanes,
+        "WitnessPointCoordinates" => SavedTopDimensionalWitnessPointCoordinates,
+        "ComponentRUR" => savedComponent,
+        "Timings" => SavedTopDimensionalTimings,
+        "TestTimings" => SavedSteinerTestTimings,
+        "ElapsedTimings" => SavedSteinerElapsedTimings,
+        "Verification" => verification,
+        "SliceVerification" => sliceVerification
         }
     );
 
 testExamples = () -> new HashTable from {
     "ToyExamples" => testToyExamples(),
-    "Sys2449" => testSys2449EquidimensionalComponents()
+    "Sys2449" => testSys2449EquidimensionalComponents(),
+    "Steiner" => testSteiner(),
+    "SteinerRecorded" => testSteinerRecordedRUR()
     };
 
 end;

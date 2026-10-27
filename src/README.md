@@ -1,182 +1,172 @@
 # HybridDecomposition
 
-`HybridDecomposition.m2` is a plain Macaulay2 script that computes
-component-separated numerical witness sets
-and attempts to recover a rational univariate representation for each one.
-The input must be an ideal in `QQ[x_1,...,x_n]`.
+`HybridDecomposition.m2` computes rational univariate representations (RURs)
+for the irreducible components of the **top-dimensional part** of a polynomial
+system over `QQ`. The former all-dimensional hybrid-decomposition entry point
+has been removed.
 
-For each numerical irreducible component it returns:
+## Unified interface
 
-- the numerical slicing hyperplanes and witness set returned by the
-  decomposition;
-- an integer separating linear form `t` and its projected witness values;
-- an integer polynomial `f`, with clustered numerical multiplicities;
-- `squarefree(f)`; and
-- a separate rational polynomial `g_i=h_i/d_i` for every coordinate, where
-  `degree(h_i) < degree(squarefree(f))` and
-  `alpha_i = g_i(t(alpha))/squarefree(f)'(t(alpha))`.
-
-## Use
+The main entry point takes an ideal and its dimension:
 
 ```m2
 load "HybridDecomposition.m2";
-R = QQ[x,y];
-I = ideal(y-x^2);
-H = hybridDecomposition I;
+R = QQ[x,y,z];
+I = ideal(y-x^2, z-x^3);
+result = topDimensionalRUR(I, 1);
 
--- There can be several components of the same dimension.
-C = first ((H#"ByDimension")#1);
-C#"Hyperplanes"
-C#"WitnessPoints"
-C#"f"
-C#"SquareFreePart"
-C#"NumeratorPolynomials"
-C#"Denominators"
+result#"Hyperplanes"
+result#"WitnessPoints"
+result#"ComponentRURs"
+result#"Verified"
+result#"Timings"
 ```
 
-`H#"ByDimension"#d` is a list, so distinct numerical irreducible components
-are never combined merely because they have the same dimension.
-
-The program does not replace or move the slicing plane. Positive-dimensional
-components are reconstructed directly from the numerical witness set and
-hyperplanes produced by `regeneration` and `decompose`. Consequently, an
-integer relation may legitimately be absent when a numerical slice is not
-defined over `QQ`; in that case `Reconstructed` is `false` and the diagnostic
-data are retained.
-
-## How LLL is used
-
-This is not coefficient-wise rational reconstruction. Every polynomial is
-recovered by solving one approximate integer-kernel problem involving all of
-its coefficients.
-
-For `f=c_0+...+c_N T^N`, a projected value `beta_j` of numerical multiplicity
-`m_j` supplies the simultaneous linear equations
+For each irreducible component, `result#"ComponentRURs"` contains a
+separating linear form, an integer polynomial `f`, and coordinate data
+`(g_i,d_i)` representing
 
 ```text
-sum_r c_r (d^k/dT^k T^r)(beta_j) = 0,   0 <= k < m_j.
+X_i = g_i(T)/(d_i f'(T)).
 ```
 
-These rows form a complex matrix `M`. For a large integer scale `S`, the
-columns of the integer lattice
+When `PrintResults => true`, the projected roots of `f` and their
+multiplicities are printed component by component. They are also retained as
+`component#"RootsWithMultiplicities"`, whose entries are `(root,multiplicity)`
+pairs.
+
+Every phase is timed in CPU seconds. The top-level `result#"Timings"` hash includes setup, the numerical solve, candidate filtering and initial refinement, witness refinement, numerical decomposition, total RUR reconstruction, exact symbolic verification, per-component timings, and the total method time. Each entry of `result#"ComponentRURs"` also has a `"Timings"` hash separating point refinement, witness-set construction, RUR reconstruction, symbolic verification, and its component total.
+
+The top-level result also records the exact rational slicing hyperplanes, the
+square subsystem used for the numerical solve, the accepted witness points,
+their residuals, and the numerical component grouping. Supplying
+`NumericalDataPath => "..."` checkpoints the numerical slice before
+decomposition and reconstruction. `saveTopDimensionalRURData(result,path)`
+saves the complete numerical data and exact RURs after reconstruction.
+
+The default path numerically decomposes the witness set. For a reproducible
+replay of previously saved numerical work, pass `Hyperplanes`, `SlicePoints`,
+and `ComponentPointGroups`; this avoids regenerating those results.
+
+## Exact symbolic verification
+
+`verifyRUR(system,componentRUR)` is independent of the numerical residual
+checks. It creates a univariate rational-function field, substitutes
 
 ```text
-[ I ; round(S Re(M)) ; round(S Im(M)) ]
+X_i = g_i/(d_i f')
 ```
 
-are LLL-reduced. A short lattice vector has top block `c` and bottom blocks
-approximately `S Re(Mc)` and `S Im(Mc)`, so a short vector with small residual
-provides the integer relation `Mc approximately 0`. The implementation
-requires the same primitive relation to occur at both `S` and `S/100` before
-accepting it.
+into every input polynomial, clears denominators by taking the numerator, and
+computes its remainder modulo `f`. The returned `"Verified"` value is true
+exactly when all remainders are zero. The substituted rational functions,
+cleared numerators, and individual remainders are retained in the result.
 
-After computing `f_red=squarefree(f)`, each coordinate is one more shared
-integer-kernel problem. With `s=degree(f_red)`, its unknown vector is
+`topDimensionalRUR` runs this verification both on the original system and on
+the system augmented by the slicing hyperplanes. A component is marked
+`"SymbolicallyVerified"` only if both checks pass.
+
+## Steiner example
+
+The source is `../assets/examples/steiner.m2`. Its exported names are
+`SteinerRing`, `SteinerIdeal`, and `SteinerDimension`; the recorded dimension
+is
 
 ```text
-(h_0,...,h_(s-1),d_i)
+SteinerDimension = 2.
 ```
 
-and every distinct witness point supplies
+The saved computation is in `../assets/examples/steiner-results.m2`. It
+contains all numerical witness coordinates and residuals, the exact square
+subsystem, the component grouping, and the reconstructed RUR. The exact
+rational hyperplanes are
 
 ```text
-sum_r h_r beta_j^r - d_i alpha_(j,i) f_red'(beta_j) = 0.
+3*z3 + 3*z4 + z5 + 5*z6
+5*z2 + 3*z3 - 4*z4 + z5 - 3*z6 + 5
 ```
 
-Thus each coordinate gets its own numerator and denominator, but the
-coefficients of that numerator and denominator are found together.
+The reduced top-dimensional slice has one recorded irreducible component of
+degree 4. Its separating form and polynomial are
 
-## Numerical multiplicity
+```text
+t = -12*z2 + z3 + z4 - 12*z5 - 11*z6
 
-The sliced polynomial system is solved numerically before reconstruction, and
-nearby roots are clustered with `solutionsWithMultiplicity`. Cluster size is
-used at witness points classified as singular. At a regular witness point the
-multiplicity is fixed to one, because a total-degree homotopy can return
-duplicate paths at a simple solution; those duplicates are not local
-multiplicity. `ClusterTolerance` controls the clustering threshold and
-defaults to `10^(-6)`.
+f = 5184*T^4 + 1053632*T^3 + 33818504*T^2
+    - 2076341680*T + 22158224085.
+```
 
-The full diagnostic data are retained as `RawSliceSolutions`,
-`ClusteredSliceSolutions`, `SingularWitnessPoints`, `FRelationData`, and the
-per-coordinate `RelationData`.
-
-Useful controls include:
+Run the saved-result regression without regenerating numerical data:
 
 ```m2
-hybridDecomposition(I,
-    RelationScale => 10^60,
-    RelationTolerance => 10^(-12),
-    RelationMaxHeight => 10^30,
-    RefinementBits => 300,
-    RefinementTolerance => 10^(-70),
-    ClusterTolerance => 10^(-6),
-    SeparateComponents => true,
-    PrintResults => true)
+load "HybridDecomposition.m2";
+testSteinerRecordedRUR();
 ```
 
-An exact result is refused if no full-degree relation is stable at both LLL
-scales, if the squarefree degree does not equal the number of distinct witness
-points, or if any coordinate relation fails.
+It checks dimension 2, two slicing hyperplanes, four witness points, one
+degree-4 component, the recorded residual threshold, and exact divisibility
+of every substituted Steiner equation by `f`.
 
-## Direct witness-set tests and supplied examples
-
-`ToyExamples.m2` contains five small ideals over $\mathbb{Q}$. Each entry
-records its ambient variable count $n$, dimension $d$, ideal, exactly $d$
-rational slicing hyperplanes, explicit known solutions, and the resulting
-witness set. The examples cover
-$(n,d)=(2,1),(3,1),(3,2),(4,2)$ and include slices whose solutions involve
-$\sqrt{-2}$ and $\sqrt{3}$. See `ToyExamples.md` for the full
-catalog of equations, slices, and known solutions.
-
-The test loop at the end of `HybridDecomposition.m2` first checks this fixture
-data algebraically, then passes each witness set to `componentRepresentation`.
-It does not call `regeneration`, `decompose`, or `hybridDecomposition`. Run all
-toy examples from `src` with
+An independent exact computation is available in
+`../assets/examples/steiner-symbolic.m2`. It uses the `Msolve` package to
+compute the dimension from a characteristic-zero Gröbner basis, form the same
+rational slice, project it to a separating line, compute a symbolic RUR, and
+verify all five equations and both hyperplanes exactly. From the repository
+root, run:
 
 ```sh
-M2 -q --stop -e 'load "HybridDecomposition.m2"; testToyExamples();'
+M2 --script assets/examples/steiner-symbolic.m2
 ```
 
-## Equidimensional benchmark test
-
-`testSys2449EquidimensionalComponents()` exercises a larger system from
-`ExampleSystems.m2`. The top-dimensional part of `Sys2449` has dimension
-$d=8$, degree $4$, and exactly two irreducible components, of degrees $1$ and
-$3$. The test generates eight deterministic random hyperplanes over
-$\mathbb{Q}$, verifies that the resulting slice has dimension zero and degree
-$4$, and uses NAG monodromy to group its four points into the two irreducible
-components.
-
-For each group, the test rebuilds a witness set with the rational slice, runs
-`componentRepresentation`, solves the reconstructed $f(T)$, evaluates
-
-$$
-x_i=\frac{h_i(T)}{d_i f_{\mathrm{red}}'(T)},
-$$
-
-and compares the RUR-derived points bijectively with the sliced component at
-tolerance $10^{-20}$. It also substitutes every recovered point into the
-original `Sys2449` equations and all eight hyperplanes.
-
-Run the toy and benchmark suites together with
-
-```sh
-M2 -q --stop -e 'load "HybridDecomposition.m2"; testExamples();'
-```
-
-`ExampleSystems.m2` remains available separately and contains exact `QQ`
-versions of all nine polynomial systems from `assets/examples`, plus the
-older circle-and-points fixture.  Each system is exported individually and
-through `exampleSystems`, indexed by the names in `exampleSystemNames`.
-
-Each exported entry contains `"Ring"`, `"Polynomials"`, `"Name"`, and the
-original finite-field `"SourceCharacteristic"`. For example:
+`testSteiner()` performs the complete numerical and symbolic computation from
+scratch and does not load `steiner-results.m2`. It recomputes the dimension,
+exact slice RUR, 188 square-subsystem candidates, four accepted witness
+points, numerical RUR reconstruction, point-set comparisons, and exact
+verification. Run it from `src` with:
 
 ```m2
-load "ExampleSystems.m2";
-E = getExampleSystem "pseudosing_deg_2_nvars_6";
-I = ideal(E#"Polynomials");
+load "HybridDecomposition.m2";
+S = testSteiner();
+S#"Timings"
+S#"TestTimings"
+S#"ElapsedTimings"
 ```
 
-Several of the larger systems have high path counts, so decomposing them can
-take a long time; the direct toy-example loop avoids that work.
+`S#"Timings"` contains the CPU-time phases of `topDimensionalRUR`. `S#"TestTimings"` additionally records CPU times for the dimension computation, the independent exact slice RUR, the complete method timing hash, and the entire test. `S#"ElapsedTimings"` contains wall-clock times for the `msolve` dimension computation, the exact sliced `msolveRUR`, their sum, and the complete numerical `topDimensionalRUR` call. It also reports the numerical-method elapsed time divided by the sliced `msolveRUR` time and by the combined `msolve` dimension-plus-RUR time. The latest recorded run is also stored in `../assets/examples/steiner-results.m2`.
+
+## LLL reconstruction
+
+Each polynomial is recovered from one approximate integer-kernel problem,
+not by reconstructing coefficients independently. For
+`f=c_0+...+c_N T^N`, a projected witness value `beta_j` of multiplicity `m_j`
+contributes
+
+```text
+sum_r c_r (d^k/dT^k T^r)(beta_j) = 0,  0 <= k < m_j.
+```
+
+For a numerical matrix `M`, the implementation LLL-reduces the columns of
+
+```text
+[ I ; round(S Re(M)) ; round(S Im(M)) ].
+```
+
+It accepts a primitive relation only when it is found at both `S` and
+`S/100`. Coordinate numerators and their denominators are recovered together
+from analogous shared relation matrices.
+
+## Other tests
+
+`testToyExamples()` checks the directly constructed examples in
+`ToyExamples.m2`. `testSys2449EquidimensionalComponents()` exercises the
+top-dimensional interface on the dimension-8, degree-4 `Sys2449` example and
+checks its degree-1 and degree-3 components. `testExamples()` runs the toy,
+Sys2449, fresh Steiner, and saved-result Steiner tests.
+
+Run Macaulay2 from this directory because the script loads its support files
+by relative name:
+
+```sh
+cd src
+M2 -q --stop -e 'load "HybridDecomposition.m2"; testSteiner();'
+```

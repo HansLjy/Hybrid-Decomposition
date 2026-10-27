@@ -1,98 +1,69 @@
 # HybridDecomposition handoff
 
-## Current layout
+## Current scope
 
-- `src/HybridDecomposition.m2`: core numerical decomposition and exact-recovery code, followed by the test function.
-- `src/ExampleSystems.m2`: exact `QQ` translations of the nine systems in `assets/examples/*.jl`, plus one toy system.
-- `src/ToyExamples.m2`: small exactly solved rational slices used by the direct test loop.
-- `src/README.md`: algorithm, output structure, LLL construction, multiplicity handling, and test notes.
+The repository now handles only top-dimensional components. The old
+all-dimensional `hybridDecomposition` path was removed. The public workflow is
 
-The code is deliberately a plain Macaulay2 script, not a package.
-
-## Implemented computation
-
-`hybridDecomposition(I)` expects an ideal in a polynomial ring over `QQ`.
-
-1. It calls NAG `regeneration` and, by default, asks for singular output.
-2. Witness sets are separated by dimension and then set-theoretically by `decompose`.
-3. For each component it stores the original NAG hyperplanes, witness set, witness points, and multiplicity diagnostics.
-4. It chooses an integer linear form `t` separating the witness points.
-5. It reconstructs an integer polynomial `f` whose roots are the projected values `t(alpha)`, with derivative equations included according to clustered numerical multiplicities.
-6. It computes `fSquareFree = f // gcd(f,f')` and reconstructs each coordinate as
-
-   `alpha_i = (h_i(t(alpha))/d_i) / fSquareFree'(t(alpha))`,
-
-   with a separate integer denominator `d_i` and `degree(h_i) < degree(fSquareFree)`.
-
-Results are returned in a hash table with `"Dimensions"` and `"ByDimension"`. The value `H#"ByDimension"#d` is a list because several irreducible components can have the same dimension.
-
-## Where LLL is used
-
-`relationsAtScale` constructs the column lattice
-
-```text
-[ I ; round(S Re(M)) ; round(S Im(M)) ]
+```m2
+result = topDimensionalRUR(I, dimension);
+componentRURs = result#"ComponentRURs";
 ```
 
-and calls `LLL lattice`. The top block of each reduced vector is treated as a candidate integer relation. Candidates are filtered by height and relative residual.
+`I` must be an ideal over `QQ`. The result keeps the exact rational slice,
+square subsystem, numerical points and residuals, irreducible point groups,
+component RURs, and exact-verification records.
 
-`integerRelations` runs this at `S` and `S/100` and accepts only primitive relations found at both scales. This is a numerical stability heuristic, not a proof.
+## Computation
 
-The same integer-kernel solver is used:
+`topDimensionalRUR` generates (or accepts) exactly `dimension` rational
+hyperplanes, parameterizes their intersection, solves a square subsystem,
+filters candidates against every original equation, and refines the retained
+top-dimensional witness points. The witness set is split into irreducible
+components, and `componentRepresentation` reconstructs one RUR per group by
+stable LLL relations at two scales.
 
-- once on the derivative/multiplicity matrix for all coefficients of `f` together;
-- once per coordinate on the joint vector `(h_0,...,h_(s-1),d_i)`.
+Recorded numerical work can be replayed by passing `Hyperplanes`,
+`SlicePoints`, and `ComponentPointGroups`. This is the path used for the saved
+Steiner result and requires no regeneration.
 
-This is not coefficient-wise reconstruction.
+## Verification
 
-## Multiplicity handling
+`verifyRUR(system,result)` substitutes
+`X_i=g_i/(d_i f')` exactly, takes the numerator of each resulting univariate
+rational function, and checks that its remainder modulo `f` is zero.
+`topDimensionalRUR` applies it to both the original system and the sliced
+system.
 
-The sliced system is solved numerically and clustered with `solutionsWithMultiplicity`. Cluster multiplicity is used at singular witness points. Regular witness points are assigned multiplicity one because duplicate total-degree paths are not necessarily local multiplicity.
+## Steiner fixture
 
-## Examples and direct tests
+- `assets/examples/steiner.m2` exports `SteinerRing`, `SteinerIdeal`, and
+  `SteinerDimension = 2`.
+- `assets/examples/steiner-results.m2` stores the rational hyperplanes, square
+  subsystem, four 300-bit witness points, normalized residuals, one component
+  group, and the exact degree-4 RUR.
+- The recorded hyperplanes are
+  `3*z3+3*z4+z5+5*z6` and
+  `5*z2+3*z3-4*z4+z5-3*z6+5`.
+- `testSteinerRecordedRUR()` reloads this data and verifies all original
+  equations symbolically without recomputing the numerical slice.
+- `testSteiner()` loads no saved results: it recomputes the exact dimension
+  and symbolic slice RUR, solves and filters the numerical square subsystem,
+  reconstructs the numerical RUR, compares both solution sets, and performs
+  exact verification.
 
-`ExampleSystems.m2` exports the larger translated systems through
-`exampleSystems` and `exampleSystemNames`.
+## Tests
 
-`ToyExamples.m2` separately exports five directly constructed witness sets.
-Every entry records `n`, `d`, an ideal over `QQ`, exactly `d` rational
-hyperplanes, and all known slice solutions. The examples cover several
-ambient dimensions below five and include irrational solutions involving
-`sqrt(-2)` and `sqrt(3)`.
-
-`testToyExamples()` loops over the full catalog. It verifies dimensions,
-hyperplane counts, zero-dimensional slice degrees, residuals of all known
-solutions, and successful exact reconstruction by `componentRepresentation`.
-
-`testSys2449EquidimensionalComponents()` tests the dimension-eight,
-degree-four top-dimensional part of `Sys2449`. It intersects the system with
-eight seeded random rational hyperplanes, numerically groups the four slice
-points into irreducible components of degrees one and three, reconstructs an
-RUR for each group, and checks the RUR-derived solutions against both the
-witness points and the original equations. `testExamples()` runs this test
-after the toy catalog.
-
-## Rational slicing status
-
-The requested post-decomposition rational reslicing code was removed. The current implementation still calls ordinary NAG `regeneration`, so positive-dimensional exact recovery is not guaranteed.
-
-NAG has no public `RationalSlices => true` option. A possible future change is a custom regeneration wrapper that initializes `numericalAffineSpace` with an invertible integer matrix and integer constant vector, then applies `hypersurfaceSection` successively. The final stored slices inherit those rational rows. This approach was discussed and prototyped interactively, but it is **not implemented in the repository**. NAG may still use temporary complex slices internally for homotopy and monodromy.
-
-## Running and current footer caveat
-
-The files now live in `src`, and `HybridDecomposition.m2` loads its support
-files by relative filename. Run Macaulay2 from `src`, for example:
-
-```sh
-cd src
-M2 -q
-```
-
-Then at the Macaulay2 prompt:
+Run from `src`:
 
 ```m2
 load "HybridDecomposition.m2";
-testResults = testExamples();
+testSteiner();
+testSteinerRecordedRUR();
+testToyExamples();
+testSys2449EquidimensionalComponents();
 ```
 
-Several translated Julia systems have high path counts and can take a long time to decompose.
+`testExamples()` runs the toy, Sys2449, fresh Steiner, and recorded Steiner
+groups. The Sys2449 benchmark uses the unified top-dimensional interface and
+expects component degrees 1 and 3.
