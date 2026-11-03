@@ -4,6 +4,12 @@ needsPackage "Msolve";
 load "ExampleSystems.m2";
 load "ToyExamples.m2";
 
+univariatePolynomialRing = coefficientField -> (
+    univariateSymbol := getSymbol "T";
+    coefficientField(monoid[{univariateSymbol},
+        MonomialOrder => GRevLex])
+    );
+
 -----------------------------------------------------------------------------
 -- Approximate integer kernels
 -----------------------------------------------------------------------------
@@ -149,6 +155,24 @@ chooseSeparatingLinearForm = (witnessPoints,multiplicities,o) -> (
     answer
     );
 
+chooseSpecifiedSeparatingLinearForm = (witnessPoints,multiplicities,
+    coefficients,o) -> (
+    n := #coordinates first witnessPoints;
+    if #coefficients != n then
+        error "LinearFormCoefficients must have one entry per ambient variable";
+    if all(coefficients, x -> x == 0) then
+        error "LinearFormCoefficients must not be identically zero";
+    values := toList apply(witnessPoints, p ->
+        sum(n, i -> coefficients#i * (coordinates p)#i));
+    expanded := flatten apply(#values, j ->
+        apply(multiplicities#j, k -> point {{values#j}}));
+    clusters := solutionsWithMultiplicity(expanded,
+        Tolerance => o.ClusterTolerance);
+    if #clusters != #witnessPoints then
+        error "the supplied linear form does not separate the witness points";
+    (coefficients,values,clusters)
+    );
+
 clusterMultiplicityAt = (beta,clusters,tolerance) -> (
     matches := select(clusters, p ->
         abs((coordinates p)#0-beta) <= tolerance*(1+abs beta));
@@ -187,7 +211,7 @@ primitivePolynomial = f -> (
     );
 
 polynomialFromRelation = c -> (
-    P := ZZ(monoid[Variables => 1, VariableBaseName => "T"]);
+    P := univariatePolynomialRing ZZ;
     T := (gens P)#0;
     primitivePolynomial sum(#c, i -> c#i*T^i)
     );
@@ -245,6 +269,7 @@ componentRepresentation = method(Options => {
     RefinementBits => 300, RefinementTolerance => 10^(-70),
     RefinementIterations => 60, LinearFormSeed => 29,
     LinearFormCoefficientBound => 13, LinearFormAttempts => 100,
+    LinearFormCoefficients => null,
     ClusterTolerance => 10^(-6), ComputeSliceMultiplicities => true,
     DecompositionSoftware => M2engine,
     PrintResults => true
@@ -257,8 +282,11 @@ componentRepresentation (WitnessSet,PolynomialRing) := o -> (W,inputRing) -> (
         if o.ComputeSliceMultiplicities then
             sliceSolutionsWithMultiplicity(refinedW,singularFlags,o)
         else (toList apply(#witnessPoints, i -> 1),{},{});
-    (linearCoefficients,values,clusters) := chooseSeparatingLinearForm(
-        witnessPoints,sliceMultiplicities,o);
+    (linearCoefficients,values,clusters) :=
+        if o.LinearFormCoefficients === null then
+            chooseSeparatingLinearForm(witnessPoints,sliceMultiplicities,o)
+        else chooseSpecifiedSeparatingLinearForm(witnessPoints,
+            sliceMultiplicities,o.LinearFormCoefficients,o);
     multiplicities := toList apply(values, beta ->
         clusterMultiplicityAt(beta,clusters,o.ClusterTolerance));
     N := sum multiplicities;
@@ -364,7 +392,7 @@ verifyRUR = (system,result) -> (
     if numgens R != #(result#"CoordinateRepresentations") then
         error "the RUR and polynomial system have different numbers of variables";
 
-    P := QQ(monoid[Variables => 1, VariableBaseName => "T"]);
+    P := univariatePolynomialRing QQ;
     T := (gens P)#0;
     moveUnivariatePolynomial := g ->
         (map(P,ring g,{T})) g;
@@ -836,6 +864,1141 @@ topDimensionalRUR (Ideal,ZZ) := o -> (I,d) -> (
         }
     );
 
+-----------------------------------------------------------------------------
+-- Parametric geometric resolution of the top-dimensional part
+-----------------------------------------------------------------------------
+
+randomLinearForms = (R,count,seed,coefficientBound) -> (
+    setRandomSeed seed;
+    variables := gens R;
+    forms := apply(count, j -> (
+        coefficients := apply(numgens R, i ->
+            random(-coefficientBound,coefficientBound));
+        if all(coefficients, c -> c == 0) then
+            coefficients = apply(numgens R, i -> if i == j then 1 else 0);
+        sum(numgens R, i -> coefficients#i*variables#i)
+        ));
+    coefficientMatrix := matrix apply(forms, h -> apply(numgens R, i ->
+        lift(coefficient((gens R)#i,h),QQ)));
+    if rank coefficientMatrix != count then
+        error "the generated linear forms are dependent";
+    forms
+    );
+
+randomRationalParameterPoint = (dimension,numeratorBound,denominatorBound) -> (
+    if numeratorBound <= 0 or denominatorBound <= 0 then
+        error "rational sample bounds must be positive";
+    apply(dimension, j ->
+        random(-numeratorBound,numeratorBound) / random(1,denominatorBound))
+    );
+
+randomIntegerParameterPoint = (dimension,integerBound) -> (
+    if integerBound <= 0 then error(
+        "the integer sample bound must be positive");
+    apply(dimension, j -> random(-integerBound,integerBound))
+    );
+
+parameterPolynomialRing = dimension -> (
+    parameterSymbol := getSymbol "y";
+    parameterVariables := apply(dimension, i -> parameterSymbol_(i+1));
+    QQ(monoid[parameterVariables,MonomialOrder => GRevLex])
+    );
+
+univariateCoefficientList = (f,length) -> (
+    T := (gens ring f)#0;
+    apply(length, i -> coefficient(T^i,f))
+    );
+
+normalizeFiberRepresentation = (result,D) -> (
+    if result === null or not result#?"Reconstructed"
+    or not result#"Reconstructed" then return null;
+    f0 := result#"SquareFreePart";
+    if f0 === null or first degree f0 != D then return null;
+    Q := univariatePolynomialRing QQ;
+    T := (gens Q)#0;
+    moveToRationals := map(Q,ring f0,{T});
+    fRational := moveToRationals f0;
+    leading := leadCoefficient fRational;
+    fMonic := fRational / leading;
+    coordinatePolynomials := apply(result#"CoordinateRepresentations", h ->
+        moveToRationals(h#"Numerator") /
+            (promote(h#"Denominator",QQ)*leading));
+    new HashTable from {
+        "f" => fMonic,
+        "CoordinatePolynomials" => coordinatePolynomials,
+        "fCoefficients" => univariateCoefficientList(fMonic,D),
+        "CoordinateCoefficients" => apply(coordinatePolynomials, g ->
+            univariateCoefficientList(g,D)),
+        "RawRepresentation" => result
+        }
+    );
+
+solveNumericalSlice = (I,H,squareSubsystem,o) -> (
+    sliceSystem := polySystem(squareSubsystem_* | H_*);
+    normalizedInput := apply(I_*, f -> f / leadCoefficient f);
+    parameterization := rationalSliceParameterization H;
+    reducedSystem := apply(squareSubsystem_*, f ->
+        (parameterization#"Map") f);
+    rawParameterSolutions := solveSystem(reducedSystem,
+        Software => o.DecompositionSoftware,
+        Precision => o.SolvePrecision);
+    clustered := toList solutionsWithMultiplicity(rawParameterSolutions,
+        Tolerance => o.ClusterTolerance);
+    reducedPolySystem := polySystem reducedSystem;
+    refinedParameterSolutions := apply(clustered, p ->
+        refine(reducedPolySystem,p,
+            Software => o.DecompositionSoftware,
+            Bits => o.RefinementBits,
+            ErrorTolerance => o.RefinementTolerance,
+            ResidualTolerance => o.RefinementTolerance,
+            Iterations => o.RefinementIterations));
+    lifted := apply(refinedParameterSolutions, p ->
+        liftSlicePoint(parameterization,p));
+    candidateIndices := select(#lifted, i ->
+        all(normalizedInput | H_*, f ->
+            toyPolynomialResidual(f,lifted#i) < o.CandidateTolerance));
+    candidates := apply(candidateIndices, i -> lifted#i);
+    candidateMultiplicities := apply(candidateIndices, i ->
+        pointMultiplicity(clustered#i));
+    refined := apply(candidates, p -> refine(sliceSystem,p,
+        Software => o.DecompositionSoftware,
+        Bits => o.RefinementBits,
+        ErrorTolerance => o.RefinementTolerance,
+        ResidualTolerance => o.RefinementTolerance,
+        Iterations => o.RefinementIterations));
+    acceptedIndices := select(#refined, i ->
+        all(normalizedInput | H_*, f ->
+            toyPolynomialResidual(f,refined#i) < o.AcceptanceTolerance));
+    accepted := apply(acceptedIndices, i -> refined#i);
+    multiplicities := apply(acceptedIndices, i ->
+        candidateMultiplicities#i);
+    new HashTable from {
+        "Hyperplanes" => H,
+        "SliceSystem" => sliceSystem,
+        "Parameterization" => parameterization,
+        "RawParameterSolutions" => rawParameterSolutions,
+        "ClusteredParameterSolutions" => clustered,
+        "RefinedParameterSolutions" => refinedParameterSolutions,
+        "ClusterMultiplicities" => multiplicities,
+        "LiftedCandidates" => lifted,
+        "CandidateIndices" => candidateIndices,
+        "CandidatePoints" => candidates,
+        "RefinedPoints" => refined,
+        "AcceptedPoints" => accepted
+        }
+    );
+
+numericalGeometricFiber = (I,d,H,squareSubsystem,primitiveCoefficients,D,o) -> (
+    R := ring I;
+    sliceData := solveNumericalSlice(I,H,squareSubsystem,o);
+    accepted := sliceData#"AcceptedPoints";
+    if D =!= null and #accepted != D then (
+        if o.PrintResults then print("independent fiber has " |
+            toString(#accepted) | " accepted points; expected " | toString D);
+        return null;
+        );
+    fiberDegree := if D === null then #accepted else D;
+    if fiberDegree == 0 then return null;
+    W := witnessSet(I,H,accepted);
+    result := componentRepresentation(W,R,
+        RelationScale => o.RelationScale,
+        RelationTolerance => o.RelationTolerance,
+        RelationMaxHeight => o.RelationMaxHeight,
+        RefineWitnessPoints => false,
+        LinearFormCoefficients => primitiveCoefficients,
+        ClusterTolerance => o.ClusterTolerance,
+        ComputeSliceMultiplicities => false,
+        DecompositionSoftware => o.DecompositionSoftware,
+        PrintResults => false);
+    normalizedRepresentation := normalizeFiberRepresentation(result,fiberDegree);
+    if normalizedRepresentation === null then (
+        if o.PrintResults then print("fiber RUR reconstruction failed: " |
+            toString(result#"Failure"));
+        return null;
+        );
+    symbolicVerification := verifyRUR(I_* | H_*,result);
+    if not symbolicVerification#"Verified" then (
+        if o.PrintResults then print(
+            "fiber RUR failed exact substitution modulo f");
+        return null;
+        );
+    primitiveValues := accepted / (p ->
+        sum(#primitiveCoefficients, i ->
+            primitiveCoefficients#i*(coordinates p)#i));
+    rurRootResiduals := primitiveValues / (beta ->
+        abs evaluateUnivariateAt(normalizedRepresentation#"f",beta));
+    maximumRURRootResidual := max rurRootResiduals;
+    if maximumRURRootResidual >= o.CandidateTolerance then (
+        if o.PrintResults then print("fiber RUR root residual " |
+            toString maximumRURRootResidual | " exceeds tolerance");
+        return null;
+        );
+    merge(normalizedRepresentation,new HashTable from {
+        "FiberHyperplanes" => H, "FiberPoints" => accepted,
+        "PrimitiveValues" => primitiveValues,
+        "RURRootResiduals" => rurRootResiduals,
+        "MaximumRURRootResidual" => maximumRURRootResidual,
+        "SymbolicVerification" => symbolicVerification,
+        "SymbolicallyVerified" => true,
+        "SliceData" => sliceData
+        },(a,b) -> b)
+    );
+
+computeGeometricResolutionFiber = method(Options => {
+    GeometricDegree => null,
+    RelationScale => 10^60, RelationTolerance => 10^(-12),
+    RelationMaxHeight => 10^30, SolvePrecision => 100,
+    RefinementBits => 300, RefinementTolerance => 10^(-70),
+    RefinementIterations => 60, ClusterTolerance => 10^(-6),
+    CandidateTolerance => 10^(-10), AcceptanceTolerance => 10^(-45),
+    DecompositionSoftware => M2engine,
+    EquationSeed => 1, EquationCoefficientBound => 5,
+    PrintResults => false
+    });
+
+computeGeometricResolutionFiber (Ideal,ZZ,List) := o ->
+    (I,d,fiberSpecification) -> (
+    if #fiberSpecification != 3 then error(
+        "fiber specification must be {projectionForms, primitiveForm, parameterPoint}");
+    projectionForms := fiberSpecification#0;
+    primitiveForm := fiberSpecification#1;
+    parameterPoint := fiberSpecification#2;
+    R := ring I;
+    n := numgens R;
+    if coefficientRing R =!= QQ then
+        error "computeGeometricResolutionFiber expects an ideal over QQ";
+    if #projectionForms != d or #parameterPoint != d then
+        error "projection forms and parameter point must have length d";
+    if ring primitiveForm =!= R then
+        error "the primitive element must belong to the input ring";
+    primitiveCoefficients := apply(n, i ->
+        lift(coefficient((gens R)#i,primitiveForm),QQ));
+    H := ideal apply(d, j -> projectionForms#j-parameterPoint#j);
+    squareSubsystem := randomSquareSubsystem(I,d,o.EquationSeed,
+        o.EquationCoefficientBound);
+    fiber := numericalGeometricFiber(I,d,H,squareSubsystem,
+        primitiveCoefficients,o.GeometricDegree,o);
+    if fiber === null then return null;
+    merge(fiber,new HashTable from {
+        "ParameterPoint" => parameterPoint,
+        "SquareSubsystem" => squareSubsystem
+        },(a,b) -> b)
+    );
+
+evaluateParameterPolynomial = (q,parameterPoint) -> (
+    Y := ring q;
+    substitutions := apply(numgens Y, i ->
+        (gens Y)#i => parameterPoint#i);
+    lift(sub(q,substitutions),QQ)
+    );
+
+rationalInterpolationCandidate = (samplePoints,values,Y,
+    numeratorDegree,denominatorDegree,validationCount) -> (
+    numeratorMonomials := flatten entries basis(0,numeratorDegree,Y);
+    denominatorMonomials := flatten entries basis(0,denominatorDegree,Y);
+    unknownCount := #numeratorMonomials + #denominatorMonomials;
+    fitCount := unknownCount-1;
+    if #samplePoints < fitCount+validationCount then return null;
+    rows := apply(fitCount, sampleIndex -> (
+        a := samplePoints#sampleIndex;
+        v := values#sampleIndex;
+        apply(numeratorMonomials, m -> evaluateParameterPolynomial(m,a)) |
+        apply(denominatorMonomials, m ->
+            -v*evaluateParameterPolynomial(m,a))
+        ));
+    kernelGenerators := gens kernel matrix(QQ,rows);
+    if numcols kernelGenerators != 1 then return null;
+    numeratorPolynomial := sum(#numeratorMonomials, i ->
+        kernelGenerators_(i,0)*numeratorMonomials#i);
+    denominatorPolynomial := sum(#denominatorMonomials, i ->
+        kernelGenerators_(#numeratorMonomials+i,0)*denominatorMonomials#i);
+    if denominatorPolynomial == 0 then return null;
+    candidate := sub(numeratorPolynomial,frac Y) /
+        sub(denominatorPolynomial,frac Y);
+    validationIndices := if fitCount >= #samplePoints then {}
+        else toList(fitCount..(#samplePoints-1));
+    valid := all(validationIndices, sampleIndex -> (
+        a := samplePoints#sampleIndex;
+        denominatorValue := evaluateParameterPolynomial(
+            denominator candidate,a);
+        denominatorValue != 0 and
+        evaluateParameterPolynomial(numerator candidate,a) ==
+            values#sampleIndex*denominatorValue
+        ));
+    if valid then candidate else null
+    );
+
+rationalInterpolate = (samplePoints,values,Y,maxDegree,validationCount) -> (
+    -- Noether-normalized geometric resolutions usually have polynomial
+    -- coefficient functions.  Try that cheap and common case first.
+    for numeratorDegree from 0 to maxDegree do (
+        polynomialCandidate := rationalInterpolationCandidate(samplePoints,
+            values,Y,numeratorDegree,0,validationCount);
+        if polynomialCandidate =!= null then return polynomialCandidate;
+        );
+    best := null;
+    bestSize := infinity;
+    for numeratorDegree from 0 to maxDegree do
+        for denominatorDegree from 0 to maxDegree do (
+            if denominatorDegree == 0 then continue;
+            numeratorSize := #flatten entries basis(0,numeratorDegree,Y);
+            denominatorSize := #flatten entries basis(0,denominatorDegree,Y);
+            candidateSize := numeratorSize+denominatorSize;
+            if candidateSize < bestSize then (
+                candidate := rationalInterpolationCandidate(samplePoints,
+                    values,Y,numeratorDegree,denominatorDegree,
+                    validationCount);
+                if candidate =!= null then (
+                    best = candidate;
+                    bestSize = candidateSize;
+                    );
+                );
+            );
+    best
+    );
+
+densePolynomialInterpolate = (samplePoints,values,Y,degreeBound) -> (
+    monomialCount := #flatten entries basis(0,degreeBound,Y);
+    if #samplePoints < monomialCount then return null;
+    candidate := rationalInterpolationCandidate(samplePoints,values,Y,
+        degreeBound,0,0);
+    if candidate === null then return null;
+    candidateDenominator := denominator candidate;
+    if first degree candidateDenominator != 0 then return null;
+    polynomial := (numerator candidate) /
+        leadCoefficient candidateDenominator;
+    if polynomial === null or first degree polynomial > degreeBound then
+        return null;
+    polynomial
+    );
+
+rationalInterpolationVectorCandidate = (samplePoints,valueVectors,Y,
+    numeratorDegree,denominatorDegree,validationCount) -> (
+    numeratorMonomials := flatten entries basis(0,numeratorDegree,Y);
+    denominatorMonomials := flatten entries basis(0,denominatorDegree,Y);
+    outputCount := #(first valueVectors);
+    numeratorSize := #numeratorMonomials;
+    denominatorSize := #denominatorMonomials;
+    unknownCount := outputCount*numeratorSize+denominatorSize;
+    fitCount := ceiling((unknownCount-1)/outputCount);
+    if #samplePoints < fitCount+validationCount then return null;
+    rows := flatten apply(fitCount, sampleIndex -> (
+        a := samplePoints#sampleIndex;
+        apply(outputCount, outputIndex -> (
+            numeratorBlocks := flatten apply(outputCount, blockIndex ->
+                if blockIndex == outputIndex then
+                    apply(numeratorMonomials, m ->
+                        evaluateParameterPolynomial(m,a))
+                else apply(numeratorSize, i -> 0_QQ));
+            numeratorBlocks | apply(denominatorMonomials, m ->
+                -(valueVectors#sampleIndex#outputIndex)*
+                    evaluateParameterPolynomial(m,a))
+            ))
+        ));
+    kernelGenerators := gens kernel matrix(QQ,rows);
+    if numcols kernelGenerators != 1 then return null;
+    denominatorPolynomial := sum(denominatorSize, i ->
+        kernelGenerators_(outputCount*numeratorSize+i,0)*
+            denominatorMonomials#i);
+    if denominatorPolynomial == 0 then return null;
+    candidates := apply(outputCount, outputIndex -> (
+        numeratorPolynomial := sum(numeratorSize, i ->
+            kernelGenerators_(outputIndex*numeratorSize+i,0)*
+                numeratorMonomials#i);
+        sub(numeratorPolynomial,frac Y) /
+            sub(denominatorPolynomial,frac Y)
+        ));
+    validationIndices := if fitCount >= #samplePoints then {}
+        else toList(fitCount..(#samplePoints-1));
+    valid := all(validationIndices, sampleIndex -> (
+        a := samplePoints#sampleIndex;
+        denominatorValue := evaluateParameterPolynomial(
+            denominator first candidates,a);
+        denominatorValue != 0 and all(outputCount, outputIndex ->
+            evaluateParameterPolynomial(numerator candidates#outputIndex,a)
+            == valueVectors#sampleIndex#outputIndex*denominatorValue)
+        ));
+    if valid then candidates else null
+    );
+
+rationalInterpolateVector = (samplePoints,valueVectors,Y,maxDegree,
+    validationCount) -> (
+    outputCount := #(first valueVectors);
+    best := null;
+    bestSize := infinity;
+    for numeratorDegree from 0 to maxDegree do
+        for denominatorDegree from 0 to maxDegree do (
+            numeratorSize := #flatten entries basis(0,numeratorDegree,Y);
+            denominatorSize := #flatten entries basis(0,denominatorDegree,Y);
+            candidateSize := outputCount*numeratorSize+denominatorSize;
+            if candidateSize < bestSize then (
+                candidate := rationalInterpolationVectorCandidate(
+                    samplePoints,valueVectors,Y,numeratorDegree,
+                    denominatorDegree,validationCount);
+                if candidate =!= null then (
+                    best = candidate;
+                    bestSize = candidateSize;
+                    );
+                );
+            );
+    best
+    );
+
+assembleGeometricPolynomial = (d,D,projectionForms,primitiveForm,
+    parameterRing,samples,interpolationDegree,validationCount) -> (
+    Y := parameterRing;
+    K := frac Y;
+    P := univariatePolynomialRing K;
+    T := (gens P)#0;
+    samplePoints := samples / (s -> s#"ParameterPoint");
+    fCoefficientFunctions := if class interpolationDegree === List then (
+        if #interpolationDegree != D then error(
+            "the interpolation degree profile must have one entry " |
+            "for each nonleading coefficient of f");
+        apply(D, r -> rationalInterpolate(samplePoints,
+            samples / (s -> (s#"fCoefficients")#r),Y,
+            interpolationDegree#r,validationCount))
+        ) else rationalInterpolateVector(samplePoints,
+            samples / (s -> s#"fCoefficients"),Y,interpolationDegree,
+            validationCount);
+    if class fCoefficientFunctions === List
+    and any(fCoefficientFunctions, c -> c === null) then return null;
+    if fCoefficientFunctions === null then return null;
+    f := T^D + sum(D, r -> promote(fCoefficientFunctions#r,P)*T^r);
+    new HashTable from {
+        "Dimension" => d, "Degree" => D,
+        "ProjectionForms" => projectionForms,
+        "PrimitiveElement" => primitiveForm,
+        "ParameterRing" => Y, "FunctionField" => K,
+        "ResolutionRing" => P, "f" => f,
+        "fCoefficientFunctions" => fCoefficientFunctions,
+        "Samples" => samples,
+        "ValidationSamples" => validationCount
+        }
+    );
+
+assembleBoundedGeometricPolynomial = (d,D,m,projectionForms,primitiveForm,
+    parameterRing,samples) -> (
+    Y := parameterRing;
+    K := frac Y;
+    P := univariatePolynomialRing K;
+    T := (gens P)#0;
+    samplePoints := samples / (s -> s#"ParameterPoint");
+    degreeBounds := apply(m, r -> D-r);
+    fCoefficientFunctions := apply(m, r ->
+        densePolynomialInterpolate(samplePoints,
+            samples / (s -> (s#"fCoefficients")#r),Y,
+            degreeBounds#r));
+    if any(fCoefficientFunctions, c -> c === null) then return null;
+    f := T^m + sum(m, r ->
+        promote(fCoefficientFunctions#r,P)*T^r);
+    new HashTable from {
+        "Dimension" => d,
+        "TopDimensionalDegree" => D,
+        "FiberDegree" => m,
+        "Degree" => m,
+        "CoefficientDegreeBounds" => degreeBounds,
+        "ProjectionForms" => projectionForms,
+        "PrimitiveElement" => primitiveForm,
+        "ParameterRing" => Y,
+        "FunctionField" => K,
+        "ResolutionRing" => P,
+        "f" => f,
+        "fCoefficientFunctions" => fCoefficientFunctions,
+        "Samples" => samples
+        }
+    );
+
+geometricPolynomialFiberResidual = (result,fiber) -> (
+    coefficientFunctions := result#"fCoefficientFunctions";
+    parameterPoint := fiber#"ParameterPoint";
+    Y := result#"ParameterRing";
+    coefficientValues := apply(coefficientFunctions, c ->
+        if ring c === Y then
+            evaluateParameterPolynomial(c,parameterPoint)
+        else evaluateParameterPolynomial(numerator c,parameterPoint) /
+            evaluateParameterPolynomial(denominator c,parameterPoint));
+    D := result#"Degree";
+    Q := univariatePolynomialRing QQ;
+    T := (gens Q)#0;
+    specializedF := T^D + sum(D, r -> coefficientValues#r*T^r);
+    primitiveForm := result#"PrimitiveElement";
+    R := ring primitiveForm;
+    primitiveCoefficients := apply(numgens R, i ->
+        lift(coefficient((gens R)#i,primitiveForm),QQ));
+    primitiveValues := fiber#"FiberPoints" / (p ->
+        sum(numgens R, i -> primitiveCoefficients#i*(coordinates p)#i));
+    max apply(primitiveValues, beta ->
+        abs evaluateUnivariateAt(specializedF,beta))
+    );
+
+assembleGeometricResolution = (I,d,D,projectionForms,
+    primitiveForm,parameterRing,samples,interpolationDegree,
+    validationCount) -> (
+    Y := parameterRing;
+    K := frac Y;
+    P := univariatePolynomialRing K;
+    T := (gens P)#0;
+    samplePoints := samples / (s -> s#"ParameterPoint");
+    fCoefficientFunctions := rationalInterpolateVector(samplePoints,
+        samples / (s -> s#"fCoefficients"),Y,interpolationDegree,
+        validationCount);
+    coordinateCoefficientFunctions := apply(numgens ring I, i ->
+        rationalInterpolateVector(samplePoints,
+            samples / (s -> (s#"CoordinateCoefficients")#i),
+            Y,interpolationDegree,validationCount));
+    if fCoefficientFunctions === null
+    or any(coordinateCoefficientFunctions, c -> c === null) then
+        return null;
+    f := T^D + sum(D, r -> promote(fCoefficientFunctions#r,P)*T^r);
+    coordinatePolynomials := apply(coordinateCoefficientFunctions,
+        coefficients -> sum(D, r -> promote(coefficients#r,P)*T^r));
+    new HashTable from {
+        "InputIdeal" => I, "Dimension" => d, "Degree" => D,
+        "ProjectionForms" => projectionForms,
+        "PrimitiveElement" => primitiveForm,
+        "ParameterRing" => Y, "FunctionField" => K,
+        "ResolutionRing" => P, "f" => f,
+        "NumeratorPolynomials" => coordinatePolynomials,
+        "fCoefficientFunctions" => fCoefficientFunctions,
+        "CoordinateCoefficientFunctions" => coordinateCoefficientFunctions
+        }
+    );
+
+inverseModuloUnivariate = (a,m) -> (
+    P := ring a;
+    oldR := m;
+    r := a;
+    oldS := 0_P;
+    s := 1_P;
+    while r != 0 do (
+        (q,newR) := quotientRemainder(oldR,r);
+        oldR = r;
+        r = newR;
+        newS := oldS-q*s;
+        oldS = s;
+        s = newS;
+        );
+    if first degree oldR != 0 then return null;
+    C := coefficientRing P;
+    oldS * promote(1_C / leadCoefficient oldR,P)
+    );
+
+verifyGeometricResolution = result -> (
+    I := result#"InputIdeal";
+    R := ring I;
+    Y := result#"ParameterRing";
+    K := result#"FunctionField";
+    P := result#"ResolutionRing";
+    T := (gens P)#0;
+    f := result#"f";
+    fPrime := diff(T,f);
+    inverseDerivative := inverseModuloUnivariate(fPrime,f);
+    squareFree := inverseDerivative =!= null;
+    if not squareFree then return new HashTable from {
+        "Verified" => false, "SquareFree" => false,
+        "CoordinateFunctionsModuloF" => {},
+        "EquationRemainders" => {}, "ProjectionRemainders" => {},
+        "PrimitiveElementRemainder" => null
+        };
+    coordinateFunctions := result#"NumeratorPolynomials" /
+        (g -> (g*inverseDerivative) % f);
+    phi := map(P,R,coordinateFunctions);
+    equationRemainders := apply(I_*, q -> (phi q) % f);
+    projectionRemainders := apply(#(result#"ProjectionForms"), j -> (
+        parameter := promote(promote((gens Y)#j,K),P);
+        (phi((result#"ProjectionForms")#j)-parameter) % f
+        ));
+    primitiveRemainder := (phi(result#"PrimitiveElement")-T) % f;
+    verified := squareFree
+        and all(equationRemainders, q -> q == 0)
+        and all(projectionRemainders, q -> q == 0)
+        and primitiveRemainder == 0;
+    new HashTable from {
+        "Verified" => verified, "SquareFree" => squareFree,
+        "CoordinateFunctionsModuloF" => coordinateFunctions,
+        "EquationRemainders" => equationRemainders,
+        "ProjectionRemainders" => projectionRemainders,
+        "PrimitiveElementRemainder" => primitiveRemainder
+        }
+    );
+
+saveGeometricPolynomialTrainingCheckpoint = (path,data) -> (
+    output := openOut path;
+    output << "Partial geometric-polynomial training checkpoint" << endl;
+    output << "D = " << toString(data#"D") << endl;
+    output << "m = " << toString(data#"m") << endl;
+    output << "N = " << toString(data#"N") << endl;
+    output << "coefficient degree bounds = " <<
+        toString(data#"CoefficientDegreeBounds") << endl;
+    output << "degree-slice forms = " <<
+        toString(data#"DegreeSliceForms") << endl;
+    output << "degree-slice parameter point = " <<
+        toString(data#"DegreeSlicePoint") << endl;
+    output << "degree-slice hyperplanes = " <<
+        toString((data#"DegreeSliceHyperplanes")_*) << endl;
+    output << "degree-slice numerical points = " <<
+        toString((data#"DegreeSlicePoints") / coordinates) << endl;
+    output << "square subsystem = " <<
+        toString((data#"SquareSubsystem")_*) << endl;
+    output << "projection forms = " <<
+        toString(data#"ProjectionForms") << endl;
+    output << "primitive form = " <<
+        toString(data#"PrimitiveElement") << endl;
+    scan(#(data#"TrainingSamples"), i -> (
+        sample := (data#"TrainingSamples")#i;
+        output << "training sample " << toString(i+1) << endl;
+        output << "  parameter point = " <<
+            toString(sample#"ParameterPoint") << endl;
+        output << "  sample kind = " <<
+            toString(sample#"SampleKind") << endl;
+        output << "  hyperplanes = " <<
+            toString((sample#"FiberHyperplanes")_*) << endl;
+        output << "  numerical points = " <<
+            toString((sample#"FiberPoints") / coordinates) << endl;
+        output << "  RUR f = " << toString(sample#"f") << endl;
+        output << "  RUR coefficients = " <<
+            toString(sample#"fCoefficients") << endl;
+        output << "  maximum RUR root residual = " <<
+            toString(sample#"MaximumRURRootResidual") << endl;
+        output << "  symbolically verified modulo f = " <<
+            toString(sample#"SymbolicallyVerified") << endl;
+        output << "  exact substitution remainders = " <<
+            toString(sample#"SymbolicVerification"#"Remainders") << endl;
+        ));
+    output << "rejected samples = " <<
+        toString(data#"RejectedSamples") << endl;
+    close output;
+    path
+    );
+
+topDimensionalGeometricPolynomial = method(Options => {
+    DegreeSliceForms => null, DegreeSlicePoint => null,
+    DegreeSliceSeed => 104729, DegreeSlicePointSeed => 130363,
+    DegreeSliceAttempts => 3,
+    ProjectionForms => null, PrimitiveElement => null,
+    ProjectionSeed => 314159, PrimitiveElementSeed => 271828,
+    LinearFormCoefficientBound => 13,
+    TrainingSamplePoints => null, ValidationSamplePoints => null,
+    TrainingCheckpointPath => null,
+    ValidationSamples => 3, ValidationTolerance => 10^(-18),
+    SampleSeed => 161803, SampleNumeratorBound => 97,
+    SampleDenominatorBound => 89, IntegerSamplesFirst => true,
+    IntegerSampleAttempts => 50, SampleIntegerBound => 97,
+    MaximumFiberAttempts => 500,
+    RelationScale => 10^60, RelationTolerance => 10^(-12),
+    RelationMaxHeight => 10^30, SolvePrecision => 100,
+    RefinementBits => 300, RefinementTolerance => 10^(-70),
+    RefinementIterations => 60, ClusterTolerance => 10^(-6),
+    CandidateTolerance => 10^(-10), AcceptanceTolerance => 10^(-45),
+    DecompositionSoftware => M2engine,
+    EquationSeed => 1, EquationCoefficientBound => 5,
+    PrintResults => true
+    });
+
+topDimensionalGeometricPolynomial (Ideal,ZZ) := o -> (I,d) -> (
+    totalStart := cpuTime();
+    R := ring I;
+    n := numgens R;
+    if coefficientRing R =!= QQ then error(
+        "topDimensionalGeometricPolynomial expects an ideal over QQ");
+    if d < 0 or d > n then error(
+        "the supplied dimension is outside the ambient range");
+    if o.IntegerSampleAttempts < 0 then error(
+        "IntegerSampleAttempts must be nonnegative");
+    squareSubsystem := randomSquareSubsystem(I,d,o.EquationSeed,
+        o.EquationCoefficientBound);
+
+    if o.DegreeSliceAttempts <= 0 then error(
+        "DegreeSliceAttempts must be positive");
+    degreeSliceAttemptCount := if o.DegreeSliceForms =!= null
+        and o.DegreeSlicePoint =!= null then 1 else o.DegreeSliceAttempts;
+    degreeSliceAttempts := {};
+    degreeSliceData := null;
+    degreeSliceForms := null;
+    degreeSlicePoint := null;
+    degreeSliceHyperplanes := null;
+    scan(degreeSliceAttemptCount, attempt -> (
+        attemptForms := if o.DegreeSliceForms === null then
+            randomLinearForms(R,d,o.DegreeSliceSeed+attempt,
+                o.LinearFormCoefficientBound)
+            else toList o.DegreeSliceForms;
+        if #attemptForms != d then error(
+            "DegreeSliceForms must contain d linear forms");
+        attemptPoint := if o.DegreeSlicePoint === null then (
+            setRandomSeed(o.DegreeSlicePointSeed+attempt);
+            randomRationalParameterPoint(d,o.SampleNumeratorBound,
+                o.SampleDenominatorBound)
+            ) else toList o.DegreeSlicePoint;
+        if #attemptPoint != d then error(
+            "DegreeSlicePoint must have length d");
+        attemptHyperplanes := ideal apply(d, j ->
+            attemptForms#j-attemptPoint#j);
+        attemptData := solveNumericalSlice(I,attemptHyperplanes,
+            squareSubsystem,o);
+        degreeSliceAttempts = append(degreeSliceAttempts,
+            new HashTable from {
+                "Forms" => attemptForms,
+                "ParameterPoint" => attemptPoint,
+                "Hyperplanes" => attemptHyperplanes,
+                "SliceData" => attemptData,
+                "AcceptedPointCount" => #(attemptData#"AcceptedPoints")
+                });
+        if degreeSliceData === null
+        or #(attemptData#"AcceptedPoints") >
+            #(degreeSliceData#"AcceptedPoints") then (
+            degreeSliceData = attemptData;
+            degreeSliceForms = attemptForms;
+            degreeSlicePoint = attemptPoint;
+            degreeSliceHyperplanes = attemptHyperplanes;
+            );
+        if o.PrintResults then print("degree-slice attempt " |
+            toString(attempt+1) | "/" | toString degreeSliceAttemptCount |
+            ": " | toString(#(attemptData#"AcceptedPoints")) |
+            " accepted points");
+        ));
+    degreeSlicePoints := degreeSliceData#"AcceptedPoints";
+    degreeSliceMultiplicities := degreeSliceData#"ClusterMultiplicities";
+    if #degreeSlicePoints == 0 then error(
+        "all generic degree-slice attempts were empty");
+    D := #degreeSlicePoints;
+
+    projectionForms := if o.ProjectionForms === null then
+        randomLinearForms(R,d,o.ProjectionSeed,
+            o.LinearFormCoefficientBound)
+        else toList o.ProjectionForms;
+    if #projectionForms != d then error(
+        "ProjectionForms must contain d linear forms");
+    primitiveForm := if o.PrimitiveElement === null then
+        first randomLinearForms(R,1,o.PrimitiveElementSeed,
+            o.LinearFormCoefficientBound)
+        else o.PrimitiveElement;
+    if ring primitiveForm =!= R then error(
+        "PrimitiveElement must belong to the input ring");
+    primitiveCoefficients := apply(n, i ->
+        lift(coefficient((gens R)#i,primitiveForm),QQ));
+
+    suppliedTrainingPoints := if o.TrainingSamplePoints === null then {}
+        else toList o.TrainingSamplePoints;
+    suppliedValidationPoints := if o.ValidationSamplePoints === null then {}
+        else toList o.ValidationSamplePoints;
+    setRandomSeed o.SampleSeed;
+    trainingSamples := {};
+    rejectedSamples := {};
+    usedPoints := {};
+    attempts := 0;
+    m := null;
+    N := binomial(d+D,d);
+    while #trainingSamples < N and attempts < o.MaximumFiberAttempts do (
+        suppliedPoint := attempts < #suppliedTrainingPoints;
+        automaticAttempt := attempts-#suppliedTrainingPoints;
+        useIntegerPoint := if suppliedPoint then
+            all(suppliedTrainingPoints#attempts, a -> class a === ZZ)
+            else o.IntegerSamplesFirst
+                and automaticAttempt < o.IntegerSampleAttempts;
+        parameterPoint := if suppliedPoint then
+            suppliedTrainingPoints#attempts
+            else if useIntegerPoint then
+                randomIntegerParameterPoint(d,o.SampleIntegerBound)
+            else randomRationalParameterPoint(d,o.SampleNumeratorBound,
+                o.SampleDenominatorBound);
+        sampleKind := if useIntegerPoint then "Integer" else "Rational";
+        attempts = attempts+1;
+        if member(parameterPoint,usedPoints) then continue;
+        usedPoints = append(usedPoints,parameterPoint);
+        H := ideal apply(d, j -> projectionForms#j-parameterPoint#j);
+        fiber := try numericalGeometricFiber(I,d,H,squareSubsystem,
+            primitiveCoefficients,m,o) else null;
+        if fiber === null then (
+            rejectedSamples = append(rejectedSamples,new HashTable from {
+                "ParameterPoint" => parameterPoint,
+                "Hyperplanes" => H,
+                "SampleKind" => sampleKind,
+                "Stage" => "TrainingFiber"
+                });
+            if o.PrintResults then print("rejected training fiber at " |
+                toString parameterPoint);
+            ) else (
+            if m === null then (
+                m = first degree(fiber#"f");
+                if m <= 0 or m > D then error(
+                    "the general fiber degree is incompatible with D");
+                if o.PrintResults then print(
+                    "geometric-resolution parameters: D = " |
+                    toString D | ", d = " | toString d |
+                    ", m = " | toString m);
+                );
+            trainingSamples = append(trainingSamples,merge(fiber,
+                new HashTable from {
+                    "ParameterPoint" => parameterPoint,
+                    "SampleKind" => sampleKind,
+                    "SquareSubsystem" => squareSubsystem
+                    },(a,b) -> b));
+            if o.TrainingCheckpointPath =!= null then
+                saveGeometricPolynomialTrainingCheckpoint(
+                    o.TrainingCheckpointPath,new HashTable from {
+                        "D" => D, "m" => m, "N" => N,
+                        "CoefficientDegreeBounds" => apply(m, r -> D-r),
+                        "DegreeSliceForms" => degreeSliceForms,
+                        "DegreeSlicePoint" => degreeSlicePoint,
+                        "DegreeSliceHyperplanes" => degreeSliceHyperplanes,
+                        "DegreeSlicePoints" => degreeSlicePoints,
+                        "SquareSubsystem" => squareSubsystem,
+                        "ProjectionForms" => projectionForms,
+                        "PrimitiveElement" => primitiveForm,
+                        "TrainingSamples" => trainingSamples,
+                        "RejectedSamples" => rejectedSamples
+                        });
+            if o.PrintResults then print("accepted training fiber " |
+                toString(#trainingSamples) | "/" | toString N |
+                " at " | toString parameterPoint);
+            );
+        );
+    if #trainingSamples != N then error(
+        "could not compute enough generic training fibers");
+    coefficientDegreeBounds := apply(m, r -> D-r);
+    Y := parameterPolynomialRing d;
+    polynomialResult := assembleBoundedGeometricPolynomial(d,D,m,
+        projectionForms,primitiveForm,Y,trainingSamples);
+    if polynomialResult === null then error(
+        "dense polynomial interpolation failed; choose new sample points");
+
+    validationFibers := {};
+    validationResiduals := {};
+    validationRejected := {};
+    validationAttempts := 0;
+    while #validationFibers < o.ValidationSamples
+    and validationAttempts < o.MaximumFiberAttempts do (
+        parameterPoint := if validationAttempts < #suppliedValidationPoints
+            then suppliedValidationPoints#validationAttempts else
+            randomRationalParameterPoint(d,o.SampleNumeratorBound,
+                o.SampleDenominatorBound);
+        validationSampleKind := if all(parameterPoint,
+            a -> class a === ZZ) then "Integer" else "Rational";
+        validationAttempts = validationAttempts+1;
+        if member(parameterPoint,usedPoints) then continue;
+        usedPoints = append(usedPoints,parameterPoint);
+        H := ideal apply(d, j -> projectionForms#j-parameterPoint#j);
+        fiber := try numericalGeometricFiber(I,d,H,squareSubsystem,
+            primitiveCoefficients,m,o) else null;
+        if fiber === null then (
+            validationRejected = append(validationRejected,
+                new HashTable from {
+                    "ParameterPoint" => parameterPoint,
+                    "Hyperplanes" => H,
+                    "SampleKind" => validationSampleKind,
+                    "Stage" => "ValidationFiber"
+                    });
+            ) else (
+            fiber = merge(fiber,new HashTable from {
+                "ParameterPoint" => parameterPoint,
+                "SampleKind" => validationSampleKind,
+                "SquareSubsystem" => squareSubsystem
+                },(a,b) -> b);
+            residual := geometricPolynomialFiberResidual(
+                polynomialResult,fiber);
+            validationFibers = append(validationFibers,fiber);
+            validationResiduals = append(validationResiduals,residual);
+            if o.PrintResults then print("validation fiber " |
+                toString(#validationFibers) | "/" |
+                toString o.ValidationSamples | " residual = " |
+                toString residual);
+            );
+        );
+    if #validationFibers != o.ValidationSamples then error(
+        "could not compute enough validation fibers");
+    verified := all(validationResiduals,
+        residual -> residual < o.ValidationTolerance);
+    result := merge(polynomialResult,new HashTable from {
+        "InputIdeal" => I,
+        "TopDimensionalDegree" => D,
+        "FiberDegree" => m,
+        "NumberOfTrainingSamples" => N,
+        "CoefficientDegreeBounds" => coefficientDegreeBounds,
+        "DegreeSliceForms" => degreeSliceForms,
+        "DegreeSlicePoint" => degreeSlicePoint,
+        "DegreeSliceHyperplanes" => degreeSliceHyperplanes,
+        "DegreeSlicePoints" => degreeSlicePoints,
+        "DegreeSliceMultiplicities" => degreeSliceMultiplicities,
+        "DegreeSliceData" => degreeSliceData,
+        "DegreeSliceAttempts" => degreeSliceAttempts,
+        "SquareSubsystem" => squareSubsystem,
+        "TrainingSamples" => trainingSamples,
+        "TrainingSamplePoints" => trainingSamples /
+            (sample -> sample#"ParameterPoint"),
+        "WorkingIntegerSamplePoints" => select(trainingSamples,
+            sample -> sample#"SampleKind" == "Integer") /
+                (sample -> sample#"ParameterPoint"),
+        "WorkingRationalSamplePoints" => select(trainingSamples,
+            sample -> sample#"SampleKind" == "Rational") /
+                (sample -> sample#"ParameterPoint"),
+        "RejectedSamples" => rejectedSamples,
+        "ValidationFibers" => validationFibers,
+        "ValidationSamplePoints" => validationFibers /
+            (sample -> sample#"ParameterPoint"),
+        "ValidationResiduals" => validationResiduals,
+        "RejectedValidationSamples" => validationRejected,
+        "ValidationTolerance" => o.ValidationTolerance,
+        "Verified" => verified,
+        "FiberSolver" => "Numerical",
+        "Timings" => new HashTable from {
+            "Total" => cpuTime()-totalStart
+            }
+        },(a,b) -> b);
+    if o.PrintResults then (
+        print("coefficient degree bounds = " |
+            toString coefficientDegreeBounds);
+        print("training sample count N = " | toString N);
+        print("f = " | toString(result#"f"));
+        print("validated = " | toString verified);
+        );
+    result
+    );
+
+saveGeometricPolynomialBookkeeping = (result,path) -> (
+    output := openOut path;
+    output << "Geometric polynomial run bookkeeping" << endl;
+    output << "D = " << toString(result#"TopDimensionalDegree") << endl;
+    output << "m = " << toString(result#"FiberDegree") << endl;
+    output << "N = " << toString(result#"NumberOfTrainingSamples") << endl;
+    output << "coefficient degree bounds (c_0,...,c_{m-1}) = " <<
+        toString(result#"CoefficientDegreeBounds") << endl;
+    output << "degree-slice forms = " <<
+        toString(result#"DegreeSliceForms") << endl;
+    output << "degree-slice point = " <<
+        toString(result#"DegreeSlicePoint") << endl;
+    output << "degree-slice hyperplanes = " <<
+        toString((result#"DegreeSliceHyperplanes")_*) << endl;
+    output << "degree-slice accepted path-cluster counts = " <<
+        toString(result#"DegreeSliceMultiplicities") << endl;
+    output << "degree-slice numerical points = " <<
+        toString((result#"DegreeSlicePoints") / coordinates) << endl;
+    output << "all degree-slice attempts" << endl;
+    scan(#(result#"DegreeSliceAttempts"), i -> (
+        attempt := (result#"DegreeSliceAttempts")#i;
+        output << "  attempt " << toString(i+1) << endl;
+        output << "    forms = " << toString(attempt#"Forms") << endl;
+        output << "    parameter point = " <<
+            toString(attempt#"ParameterPoint") << endl;
+        output << "    hyperplanes = " <<
+            toString((attempt#"Hyperplanes")_*) << endl;
+        output << "    accepted point count = " <<
+            toString(attempt#"AcceptedPointCount") << endl;
+        ));
+    output << "square subsystem = " <<
+        toString((result#"SquareSubsystem")_*) << endl;
+    output << "projection forms y = " <<
+        toString(result#"ProjectionForms") << endl;
+    output << "primitive form ell = " <<
+        toString(result#"PrimitiveElement") << endl;
+    output << "working integer sample points = " <<
+        toString(result#"WorkingIntegerSamplePoints") << endl;
+    output << "working rational fallback points = " <<
+        toString(result#"WorkingRationalSamplePoints") << endl;
+    output << endl << "Training fibers" << endl;
+    scan(#(result#"TrainingSamples"), i -> (
+        sample := (result#"TrainingSamples")#i;
+        output << "sample " << toString(i+1) << endl;
+        output << "  parameter point = " <<
+            toString(sample#"ParameterPoint") << endl;
+        output << "  sample kind = " <<
+            toString(sample#"SampleKind") << endl;
+        output << "  hyperplanes = " <<
+            toString((sample#"FiberHyperplanes")_*) << endl;
+        output << "  numerical points = " <<
+            toString((sample#"FiberPoints") / coordinates) << endl;
+        output << "  RUR f = " << toString(sample#"f") << endl;
+        output << "  RUR coefficients (constant first) = " <<
+            toString(sample#"fCoefficients") << endl;
+        output << "  maximum RUR root residual = " <<
+            toString(sample#"MaximumRURRootResidual") << endl;
+        output << "  symbolically verified modulo f = " <<
+            toString(sample#"SymbolicallyVerified") << endl;
+        output << "  exact substitution remainders = " <<
+            toString(sample#"SymbolicVerification"#"Remainders") << endl;
+        ));
+    output << endl << "Rejected training samples = " <<
+        toString(result#"RejectedSamples") << endl;
+    output << endl << "Interpolated coefficient polynomials = " <<
+        toString(result#"fCoefficientFunctions") << endl;
+    output << "Interpolated F(y,T) = " << toString(result#"f") << endl;
+    output << endl << "Validation fibers" << endl;
+    scan(#(result#"ValidationFibers"), i -> (
+        sample := (result#"ValidationFibers")#i;
+        output << "validation sample " << toString(i+1) << endl;
+        output << "  parameter point = " <<
+            toString(sample#"ParameterPoint") << endl;
+        output << "  sample kind = " <<
+            toString(sample#"SampleKind") << endl;
+        output << "  hyperplanes = " <<
+            toString((sample#"FiberHyperplanes")_*) << endl;
+        output << "  numerical points = " <<
+            toString((sample#"FiberPoints") / coordinates) << endl;
+        output << "  independently reconstructed RUR f = " <<
+            toString(sample#"f") << endl;
+        output << "  symbolically verified modulo f = " <<
+            toString(sample#"SymbolicallyVerified") << endl;
+        output << "  exact substitution remainders = " <<
+            toString(sample#"SymbolicVerification"#"Remainders") << endl;
+        output << "  root residual = " <<
+            toString((result#"ValidationResiduals")#i) << endl;
+        ));
+    output << "rejected validation samples = " <<
+        toString(result#"RejectedValidationSamples") << endl;
+    output << "validation tolerance = " <<
+        toString(result#"ValidationTolerance") << endl;
+    output << "verified = " << toString(result#"Verified") << endl;
+    output << "timings = " << toString(result#"Timings") << endl;
+    close output;
+    path
+    );
+
+saveGeometricPolynomialWorkingPoints = (result,path,symbolName) -> (
+    output := openOut path;
+    output << "-- Symbolically verified sample points from a completed run."
+        << endl;
+    output << symbolName << " = " <<
+        toString(result#"TrainingSamplePoints") << ";" << endl;
+    output << (symbolName | "Integer") << " = " <<
+        toString(result#"WorkingIntegerSamplePoints") << ";" << endl;
+    output << (symbolName | "Rational") << " = " <<
+        toString(result#"WorkingRationalSamplePoints") << ";" << endl;
+    close output;
+    path
+    );
+
+topDimensionalGeometricResolution = method(Options => {
+    GeometricDegree => null,
+    ProjectionForms => null, PrimitiveElement => null,
+    ProjectionSeed => 314159, PrimitiveElementSeed => 271828,
+    LinearFormCoefficientBound => 13,
+    InterpolationDegreeBound => 6, InterpolationValidationSamples => 3,
+    AssumePolynomialCoefficients => false,
+    SampleSeed => 161803, SampleNumeratorBound => 97,
+    SampleDenominatorBound => 89,
+    MaximumFiberAttempts => 500,
+    RelationScale => 10^60, RelationTolerance => 10^(-12),
+    RelationMaxHeight => 10^30, SolvePrecision => 100,
+    RefinementBits => 300, RefinementTolerance => 10^(-70),
+    RefinementIterations => 60, ClusterTolerance => 10^(-6),
+    CandidateTolerance => 10^(-10), AcceptanceTolerance => 10^(-45),
+    DecompositionSoftware => M2engine,
+    EquationSeed => 1, EquationCoefficientBound => 5,
+    PrintResults => true
+    });
+
+topDimensionalGeometricResolution (Ideal,ZZ) := o -> (I,d) -> (
+    totalStart := cpuTime();
+    R := ring I;
+    n := numgens R;
+    if coefficientRing R =!= QQ then
+        error "topDimensionalGeometricResolution expects an ideal over QQ";
+    if d < 0 or d > n then error "the supplied dimension is outside the ambient range";
+    D := o.GeometricDegree;
+    if D =!= null and (class D =!= ZZ or D <= 0) then
+        error "GeometricDegree must be a positive integer";
+    projectionForms := if o.ProjectionForms === null then
+        randomLinearForms(R,d,o.ProjectionSeed,o.LinearFormCoefficientBound)
+        else toList o.ProjectionForms;
+    if #projectionForms != d or any(projectionForms, h -> ring h =!= R
+        or first degree h != 1 or coefficient(1_R,h) != 0) then
+        error "ProjectionForms must be d homogeneous linear forms in the input ring";
+    primitiveForm := if o.PrimitiveElement === null then
+        first randomLinearForms(R,1,o.PrimitiveElementSeed,
+            o.LinearFormCoefficientBound)
+        else o.PrimitiveElement;
+    if ring primitiveForm =!= R or first degree primitiveForm != 1
+    or coefficient(1_R,primitiveForm) != 0 then
+        error "PrimitiveElement must be a homogeneous linear form in the input ring";
+    primitiveCoefficients := apply(n, i ->
+        lift(coefficient((gens R)#i,primitiveForm),QQ));
+    squareSubsystem := randomSquareSubsystem(I,d,o.EquationSeed,
+        o.EquationCoefficientBound);
+    Y := parameterPolynomialRing d;
+    samples := {};
+    badFibers := {};
+    usedPoints := {};
+    setRandomSeed o.SampleSeed;
+    answer := null;
+    interpolationDegree := 0;
+    attempts := 0;
+    while answer === null
+    and interpolationDegree <= o.InterpolationDegreeBound
+    and attempts < o.MaximumFiberAttempts do (
+        monomialCount := #flatten entries basis(0,interpolationDegree,Y);
+        requiredSamples := (if o.AssumePolynomialCoefficients then
+            monomialCount else 2*monomialCount-1) +
+                o.InterpolationValidationSamples;
+        while #samples < requiredSamples
+        and attempts < o.MaximumFiberAttempts do (
+            parameterPoint := randomRationalParameterPoint(d,
+                o.SampleNumeratorBound,o.SampleDenominatorBound);
+            if member(parameterPoint,usedPoints) then attempts = attempts+1
+            else (
+                usedPoints = append(usedPoints,parameterPoint);
+                attempts = attempts+1;
+                H := ideal apply(d, j -> projectionForms#j-parameterPoint#j);
+                fiber := try numericalGeometricFiber(I,d,H,squareSubsystem,
+                    primitiveCoefficients,D,o) else null;
+                if fiber === null then
+                    (
+                    badFibers = append(badFibers,parameterPoint);
+                    if o.PrintResults then print("fiber attempt " |
+                        toString attempts | " rejected at " |
+                        toString parameterPoint);
+                    )
+                else (
+                    if D === null then D = first degree(fiber#"f");
+                    samples = append(samples,merge(fiber,
+                        new HashTable from {"ParameterPoint" => parameterPoint},
+                        (a,b) -> b));
+                    if o.PrintResults then print("fiber attempt " |
+                        toString attempts | ": accepted " |
+                        toString(#samples) | "/" |
+                        toString requiredSamples);
+                    );
+                );
+            );
+        if #samples >= requiredSamples then (
+            candidate := assembleGeometricResolution(I,d,D,
+                projectionForms,primitiveForm,Y,samples,
+                interpolationDegree,o.InterpolationValidationSamples);
+            if candidate =!= null then (
+                verification := verifyGeometricResolution candidate;
+                if verification#"Verified" then answer = merge(candidate,
+                    new HashTable from {
+                        "Verification" => verification,
+                        "Verified" => true,
+                        "Samples" => samples,
+                        "BadFibers" => badFibers,
+                        "InterpolationDegree" => interpolationDegree,
+                        "FiberSolver" => "Numerical",
+                        "SquareSubsystem" => squareSubsystem,
+                        "Timings" => new HashTable from {
+                            "Total" => cpuTime()-totalStart}
+                        },(a,b) -> b);
+                );
+            );
+        interpolationDegree = interpolationDegree+1;
+        );
+    if answer === null then error(
+        "geometric-resolution interpolation failed; increase " |
+        "InterpolationDegreeBound or MaximumFiberAttempts");
+    if o.PrintResults then (
+        print("top-dimensional geometric resolution: dimension " |
+            toString d | ", degree " | toString D);
+        print("projection forms = " | toString projectionForms);
+        print("primitive element = " | toString primitiveForm);
+        print("f = " | toString(answer#"f"));
+        scan(n, i -> print("g_" | toString(i+1) | " = " |
+            toString((answer#"NumeratorPolynomials")#i)));
+        print("exactly verified = " | toString(answer#"Verified"));
+        );
+    answer
+    );
+
+geometricResolution = topDimensionalGeometricResolution;
+
 saveTopDimensionalRURData = (result,path) -> (
     output := openOut path;
     output << "-- Generated by saveTopDimensionalRURData; load the source system first." << endl;
@@ -1131,8 +2294,48 @@ testSteinerRecordedRUR = () -> (
         }
     );
 
+testGeometricPolynomialToyExamples = () -> (
+    R1 := QQ[toyGeometricX,toyGeometricY];
+    x1 := (gens R1)#0;
+    y1 := (gens R1)#1;
+    I1 := ideal(y1-x1^2);
+    points1 := {{1/2},{2/3},{-3/5},{5/7},{-7/11}};
+    samples1 := apply(points1, a -> computeGeometricResolutionFiber(
+        I1,1,{{y1},x1,a},GeometricDegree => 2,EquationSeed => 17,
+        RelationScale => 10^40,PrintResults => false));
+    assert(all(samples1, s -> s =!= null));
+    Y1 := QQ[toyGeometricParameter];
+    u := (gens Y1)#0;
+    parabolaResult := assembleGeometricPolynomial(1,2,{y1},x1,Y1,
+        samples1,2,2);
+    assert(parabolaResult =!= null);
+    assert(parabolaResult#"fCoefficientFunctions" == {-u,0});
+
+    R2 := QQ[toyRationalX,toyRationalY];
+    x2 := (gens R2)#0;
+    y2 := (gens R2)#1;
+    I2 := ideal(y2*x2^2+x2+1);
+    points2 := {{1/2},{2/3},{-3/5},{5/7},{-7/11},{11/13}};
+    samples2 := apply(points2, a -> computeGeometricResolutionFiber(
+        I2,1,{{y2},x2,a},GeometricDegree => 2,EquationSeed => 17,
+        RelationScale => 10^40,PrintResults => false));
+    assert(all(samples2, s -> s =!= null));
+    Y2 := QQ[toyRationalParameter];
+    v := (gens Y2)#0;
+    rationalResult := assembleGeometricPolynomial(1,2,{y2},x2,Y2,
+        samples2,1,2);
+    assert(rationalResult =!= null);
+    assert(rationalResult#"fCoefficientFunctions" == {1/v,1/v});
+    print "geometric-polynomial toy tests completed";
+    new HashTable from {
+        "Parabola" => parabolaResult,
+        "RationalCoefficientCurve" => rationalResult
+        }
+    );
+
 testExamples = () -> new HashTable from {
     "ToyExamples" => testToyExamples(),
+    "GeometricPolynomialToyExamples" => testGeometricPolynomialToyExamples(),
     "Sys2449" => testSys2449EquidimensionalComponents(),
     "Steiner" => testSteiner(),
     "SteinerRecorded" => testSteinerRecordedRUR()
