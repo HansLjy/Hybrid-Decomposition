@@ -1,4 +1,4 @@
--- Exact QQ versions of every polynomial system in assets/examples/*.jl.
+-- Exact QQ versions of every polynomial system in examples/*.jl.
 -- Each named system exports its ring, polynomial list, source characteristic,
 -- and source name.  exampleSystems provides name-indexed access to all of them.
 

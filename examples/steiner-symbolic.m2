@@ -1,6 +1,6 @@
 -- Exact symbolic computation for the Steiner example.
 -- Run with:
---   M2 --script assets/examples/steiner-symbolic.m2
+--   M2 --script examples/steiner-symbolic.m2
 
 SteinerSymbolicDirectory = currentFileDirectory;
 needsPackage "Msolve";

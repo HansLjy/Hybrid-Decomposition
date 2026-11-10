@@ -273,7 +273,7 @@ into every generator of the original ideal, clears denominators, and reduces the
 
 \subsection{The Steiner example}
 
-The example in \texttt{assets/examples/steiner.m2} was renamed internally to \texttt{SteinerIdeal}, and its dimension was determined to be
+The example in \texttt{examples/steiner.m2} was renamed internally to \texttt{SteinerIdeal}, and its dimension was determined to be
 \[
 \dim(\texttt{SteinerIdeal})=2.
 \]
@@ -320,7 +320,7 @@ for the five original Steiner equations.  After adjoining the two hyperplanes, i
 \]
 Thus $f$ divides every cleared numerator obtained from the required substitution, both for the original system and for its chosen slice.
 
-All numerical data were saved in \texttt{assets/examples/steiner-results.m2}.  This file contains the exact hyperplanes and square subsystem, all four $300$-bit witness points, their normalized residuals, the component grouping, and the exact RUR above.  The saved data can therefore be reloaded and verified without regenerating or resolving the numerical witness set.
+All numerical data were saved in \texttt{examples/steiner-results.m2}.  This file contains the exact hyperplanes and square subsystem, all four $300$-bit witness points, their normalized residuals, the component grouping, and the exact RUR above.  The saved data can therefore be reloaded and verified without regenerating or resolving the numerical witness set.
 
 The unified routine now records CPU timings for setup, numerical solution, candidate filtering and initial refinement, witness refinement, numerical decomposition, each component's point refinement and witness-set construction, RUR reconstruction, symbolic verification, and total execution.  On the recorded from-scratch Steiner run, computing the $188$ numerical solutions took $20.6903$ seconds, filtering and initially refining the four accepted candidates took $15.0549$ seconds, the second witness refinement took $11.6818$ seconds, numerical decomposition took $0.0116$ seconds, RUR reconstruction took $0.0276$ seconds, and exact symbolic verification took $11.6308$ seconds.  The complete \texttt{topDimensionalRUR} call took $60.3439$ CPU seconds.  The separate dimension computation took $0.1725$ seconds, the independent exact slice RUR took $0.0763$ seconds, and the complete \texttt{testSteiner} test, including its additional comparisons and exact checks, took $68.4888$ seconds.  Since \texttt{msolve} performs work outside the Macaulay2 process, the test also records wall-clock elapsed times with \texttt{elapsedTiming}: the \texttt{msolve} dimension computation took $7.2265$ seconds, the exact sliced \texttt{msolveRUR} took $0.1130$ seconds, their combined time was $7.3395$ seconds, and the complete numerical \texttt{topDimensionalRUR} call took $55.3274$ seconds.  Thus the complete numerical pipeline took approximately $489.43$ times the sliced \texttt{msolveRUR} time alone and $7.54$ times the combined \texttt{msolve} dimension-and-RUR time; the first ratio compares different scopes because \texttt{topDimensionalRUR} also performs filtering, refinement, reconstruction, and exact verification.  These measurements are stored in \texttt{SavedTopDimensionalTimings}, \texttt{SavedSteinerTestTimings}, and \texttt{SavedSteinerElapsedTimings} in the saved result file and are returned as \texttt{result\#"Timings"}, \texttt{result\#"TestTimings"}, and \texttt{result\#"ElapsedTimings"}.
 

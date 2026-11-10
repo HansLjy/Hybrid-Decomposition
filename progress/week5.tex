@@ -1,0 +1,291 @@
+\documentclass{weeklyprogress}
+
+\title{Progress Report Week 5}
+\author{Jingyi Long}
+
+\begin{document}
+
+\section{The Steiner example}
+
+We use the projection forms and primitive element from Week~4:
+\[
+ y_1=3z_3+3z_4+z_5+5z_6,
+ \qquad
+ y_2=5z_2+3z_3-4z_4+z_5-3z_6,
+\]
+and
+\[
+ t=-12z_2+z_3+z_4-12z_5-11z_6.
+\]
+Week~4 reconstructs the following monic quartic for the generic fiber:
+\[
+ F(y_1,y_2,T)=T^4+a_1(y_1,y_2)T^3+a_2(y_1,y_2)T^2
+ +a_3(y_1,y_2)T+a_4(y_1,y_2),
+\]
+where
+\begin{align*}
+a_1={}&\frac89y_1-\frac{20}{9}y_2+\frac{15563}{81},\\
+a_2={}&-\frac{6749}{324}y_1^2-\frac{1609}{162}y_1y_2
+ +\frac{10183}{324}y_2^2+\frac{72409}{162}y_1\\
+&+\frac{87733}{81}y_2+\frac{2409161}{216},\\
+a_3={}&-\frac{757}{81}y_1^3+\frac{349}{18}y_1^2y_2
+ +\frac{1892}{81}y_1y_2^2-\frac{5435}{162}y_2^3\\
+&-\frac{2185583}{648}y_1^2+\frac{1397477}{324}y_1y_2
+ -\frac{691259}{648}y_2^2\\
+&+\frac{43161775}{648}y_1+\frac{50852135}{648}y_2
+ +\frac{773495}{54},\\
+a_4={}&\frac{573049}{5184}y_1^4+\frac{121877}{1296}y_1^3y_2
+ -\frac{771017}{2592}y_1^2y_2^2-\frac{175007}{1296}y_1y_2^3
+ +\frac{1181569}{5184}y_2^4\\
+&-\frac{663421}{72}y_1^3+\frac{4568471}{1296}y_1^2y_2
+ -\frac{935971}{162}y_1y_2^2-\frac{13079437}{1296}y_2^3\\
+&+\frac{10889837}{108}y_1^2+\frac{147839185}{648}y_1y_2
+ +\frac{3285644}{27}y_2^2\\
+&+\frac{6652057}{162}y_1+\frac{309398}{9}y_2.
+\end{align*}
+In the theoretical discussion below, every specialized polynomial is assumed
+to be primitive and squarefree.  Thus all roots have multiplicity one.  The
+numerical data for particular fibers are collected in the final section.
+
+\clearpage
+\section{The direct LLL approach}
+
+We first recall the notation of Week~3.  Let
+\[
+ f(T)=\sum_{k=0}^D c_kT^k
+      =c_D\prod_{i=1}^D(T-\beta_i)
+\]
+be a primitive squarefree polynomial.  The constants used in the error bound
+are
+\begin{align*}
+ a&=|c_D|,
+ &D&=\deg f,\\
+ L&=\sum_j|t_j|,
+ &M&=\max_{i,j}|a_{ij}|,
+\end{align*}
+where $\bm a_i=(a_{i1},\ldots,a_{in})$ is the point satisfying
+$\beta_i=t(\bm a_i)$.  If
+\[
+ \|\widetilde{\bm a}_i-\bm a_i\|_\infty
+ <\varepsilon\|\bm a_i\|_\infty,
+\]
+then
+\[
+ |\widetilde\beta_i-\beta_i|<LM\varepsilon.
+\tag{1}
+\]
+
+Choose $B\geq1$ such that
+$|\beta_i|,|\widetilde\beta_i|\leq B$ for every $i$.  Since all
+multiplicities are one, the function $K$ from Week~3 reduces to
+\[
+ K(p)=\sum_{k=1}^D k|p_k|B^{k-1},
+ \qquad p(T)=\sum_{k=0}^D p_kT^k.
+\tag{2}
+\]
+It gives
+\[
+ |p(\widetilde\beta_i)-p(\beta_i)|
+ \leq K(p)|\widetilde\beta_i-\beta_i|.
+\]
+
+Let $g\in\mathbb Z[T]$ be a polynomial of degree at most $D$ which is not a
+rational multiple of $f$.  The resultant argument in Week~3 gives
+\[
+ \max_i|g(\beta_i)|\geq a^{-D}.
+\]
+The numerical residual of $f$ is bounded above by $K(f)LM\varepsilon$,
+whereas some residual of $g$ is bounded below by
+$a^{-D}-K(g)LM\varepsilon$.  The two are therefore separated if
+\[
+ \boxed{
+ \varepsilon<
+ \frac{a^{-D}}{(K(f)+K(g))LM}.}
+\tag{3}
+\]
+
+For a uniform bound, choose $N$ so that
+$\|f\|_\infty,\|g\|_\infty\leq N$.  Because every multiplicity is one,
+(2) gives the sharper estimate
+\[
+ K(f),K(g)
+ \leq N\sum_{k=1}^D kB^{k-1}
+ =NS_D(B),
+ \qquad
+ S_D(B):=\sum_{k=1}^D kB^{k-1}.
+\]
+Substitution in (3) yields
+\[
+ \boxed{
+ \varepsilon_{\mathrm{LLL}}<
+ \frac{a^{-D}}{2LMNS_D(B)}.}
+\tag{4}
+\]
+
+\clearpage
+\section{Expansion and coefficient-wise rational reconstruction}
+
+The second method first forms
+\[
+ \widetilde h(T)=\prod_{i=1}^D(T-\widetilde\beta_i)
+\]
+and then rationalizes its coefficients separately.  The exact monic
+polynomial is
+\[
+ h(T)=\prod_{i=1}^D(T-\beta_i)=\frac{f(T)}{c_D}.
+\]
+Every coefficient of $h$ is of the form $c_k/c_D$, so its reduced
+denominator is at most $a=|c_D|$.
+
+If $p/q$ and $p'/q'$ are two distinct reduced rational numbers with
+$1\leq q,q'\leq a$, then
+\[
+ \left|\frac pq-\frac{p'}{q'}\right|
+ =\frac{|pq'-p'q|}{qq'}\geq\frac1{a^2}.
+\tag{5}
+\]
+Thus a coefficient is the unique rational number with denominator at most
+$a$ whenever its approximation error is less than $1/(2a^2)$.  It can then
+be recovered by the two-dimensional LLL construction from Week~1.
+
+It remains to bound the coefficient error caused by the approximate roots.
+Put
+\[
+ \delta=\max_i|\widetilde\beta_i-\beta_i|.
+\]
+The coefficient of $T^{D-k}$ in $h$ is, up to sign, the elementary symmetric
+function $e_k(\beta_1,\ldots,\beta_D)$.  Telescoping each product and then
+summing over all $k$-element subsets gives
+\[
+ |e_k(\widetilde\beta)-e_k(\beta)|
+ \leq k\binom Dk B^{k-1}\delta.
+\tag{6}
+\]
+Define
+\[
+ H(D,B)=\max_{1\leq k\leq D}
+ k\binom Dk B^{k-1}.
+\tag{7}
+\]
+By (1), all coefficients of $\widetilde h$ are within
+$H(D,B)LM\varepsilon$ of the corresponding coefficients of $h$.
+Combining this with (5), it is sufficient that
+\[
+ \boxed{
+ \varepsilon_{\mathrm{exp}}<
+ \frac{1}{2a^2H(D,B)LM}.}
+\tag{8}
+\]
+
+\clearpage
+\section{Comparison at specific Steiner fibers}
+
+We now specialize the polynomial $F(y_1,y_2,T)$ from Week~4 at four integer
+parameter values.  At each fiber we take the primitive integer part of the
+specialization.  All four polynomials are squarefree.  The values
+\[
+ D=4,\qquad L=37
+\]
+are shared by every fiber.  For the present comparison we also assume
+$K(g)=K(f)$.  Therefore (3) and (8) become
+\[
+ \varepsilon_{\mathrm{LLL}}<
+ \frac{a^{-D}}{2K(f)LM},
+ \qquad
+ \varepsilon_{\mathrm{exp}}<
+ \frac{1}{2a^2HLM},
+ \quad H=H(D,B).
+\]
+
+The constants for the four fibers are as follows.  The chosen root bound
+$B$ is already incorporated into the reported values of $K(f)$ and $H$.
+
+\begin{center}
+\small
+\begin{tabular}{c|r|r|r|r}
+$(y_1,y_2)$ & $a$ & $M$ & $K(f)$ & $H$\\ \hline
+$(0,-5)$ & $5184$ & $10.589360$ & $89830050912$ & $6740636$\\
+$(2,-3)$ & $5184$ & $9.182736$  & $73352314256$ & $5038848$\\
+$(3,-2)$ & $5184$ & $8.432511$  & $65181505984$ & $4244832$\\
+$(7,2)$  & $5184$ & $5.766842$  & $42387342256$ & $1826132$
+\end{tabular}
+\end{center}
+
+Substitution gives the following sufficient relative-error bounds for the
+two reconstruction methods.
+
+\begin{center}
+\small
+\begin{tabular}{c|c|c}
+$(y_1,y_2)$ & $\varepsilon_{\mathrm{LLL}}$
+& $\varepsilon_{\mathrm{exp}}$\\ \hline
+$(0,-5)$ & $1.9671\cdot10^{-29}$ & $7.0448\cdot10^{-18}$\\
+$(2,-3)$ & $2.7779\cdot10^{-29}$ & $1.0868\cdot10^{-17}$\\
+$(3,-2)$ & $3.4043\cdot10^{-29}$ & $1.4048\cdot10^{-17}$\\
+$(7,2)$  & $7.6548\cdot10^{-29}$ & $4.7749\cdot10^{-17}$
+\end{tabular}
+\end{center}
+
+The expansion method has a much weaker sufficient precision requirement on
+all four fibers.  The main reason is that rational reconstruction uses the
+separation $a^{-2}$, whereas the direct LLL estimate uses the much smaller
+resultant bound $a^{-D}=a^{-4}$.  This conclusion concerns the present
+worst-case bounds and the simplifying assumption $K(g)=K(f)$ only: direct LLL
+uses all root equations simultaneously and may succeed at substantially lower
+precision than this estimate predicts.
+
+\subsection*{Numerical experiment at $(0,-5)$}
+
+To compare the two reconstruction procedures on identical input, we first
+computed the four projected roots at high precision.  For each integer $s$
+starting at $22$, we rounded the real and imaginary parts to $s$ decimal
+places, supplied the same rounded roots to both methods, and decreased $s$
+until one method failed.  The LLL lattice scale was changed with the input
+precision to $10^s$.  We imposed no effective residual cutoff and selected
+the full-degree LLL relation having the smallest Euclidean coefficient norm.
+The results are
+
+\begin{center}
+\small
+\begin{tabular}{c|c|c|c}
+$s$ & maximum root perturbation & LLL & coefficientwise\\ \hline
+22 & $6.19741\cdot10^{-23}$ & success & success\\
+21 & $5.12927\cdot10^{-22}$ & success & success\\
+20 & $3.73074\cdot10^{-21}$ & success & success\\
+19 & $3.09542\cdot10^{-20}$ & success & success\\
+18 & $1.24139\cdot10^{-19}$ & success & success\\
+17 & $6.39764\cdot10^{-18}$ & success & success\\
+16 & $2.59322\cdot10^{-17}$ & success & success\\
+15 & $5.05538\cdot10^{-16}$ & success & success\\
+14 & $5.37800\cdot10^{-15}$ & success & success\\
+13 & $4.07131\cdot10^{-14}$ & success & success\\
+12 & $4.82889\cdot10^{-13}$ & failure & failure
+\end{tabular}
+\end{center}
+
+Through $s=13$, both methods recover exactly
+\[
+ 5184T^4+1053632T^3+33818504T^2-2076341680T+22158224085.
+\]
+At $s=12$, the shortest LLL relation and the coefficientwise method return,
+respectively,
+\begin{align*}
+&1944T^4+395112T^3+12681939T^2-778628130T+8309334032,\\
+&3323592T^4+675509816T^3+21681888377T^2\\
+&\qquad{}-1331194559590T+14206191416496.
+\end{align*}
+After expansion, denominator clearing, and primitive normalization, neither
+polynomial equals the exact answer.  Thus both methods first fail between
+maximum perturbations $4.07131\cdot10^{-14}$ and
+$4.82889\cdot10^{-13}$ in this sweep.
+
+For comparison with the theory, multiplying the point-error bounds by
+$LM=37(10.589360)$ gives sufficient projected-root error bounds of
+$7.7072\cdot10^{-27}$ for direct LLL and $2.7602\cdot10^{-15}$ for
+coefficientwise reconstruction.  Both methods therefore succeed at
+perturbations beyond their sufficient bounds.  In this example, the
+theoretical estimates are conservative guarantees rather than sharp failure
+thresholds.
+
+\clearpage
+\end{document}

@@ -192,25 +192,10 @@ $$
 
 This is the largest toy example and tests simultaneous irrational coordinates.
 
-## Running the test loop
+## Loading the examples
 
-From the `src` directory, run:
+From the repository root, run:
 
 ```sh
-M2 -q --stop -e 'load "HybridDecomposition.m2"; testToyExamples();'
+M2 -q --stop -e 'load "examples/ToyExamples.m2"; toyExamples'
 ```
-
-For every example, the loop verifies that:
-
-1. the coefficient ring is $\mathbb{Q}$ and the ring has $n$ variables;
-2. $\dim(I)=d$;
-3. there are exactly $d$ linear slicing equations;
-4. $I+H$ is zero-dimensional and has the expected degree;
-5. every recorded solution satisfies both the ideal and the hyperplanes;
-6. `componentRepresentation` successfully reconstructs the RUR; and
-7. solving $f(T)=0$ and evaluating
-   $x_i=h_i(T)/(d_i f_{\mathrm{red}}'(T))$ recovers exactly the recorded
-   solution set, up to numerical tolerance and independent of point ordering.
-
-The loop prints the exact recorded solution set and the numerical solution set
-recovered from the RUR at 20 displayed digits before performing the comparison.

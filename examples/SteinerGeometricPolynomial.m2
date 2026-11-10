@@ -3,9 +3,10 @@
 -- solved numerical fibers in SteinerGeometricSamples.m2.  Four additional
 -- independent numerical fibers validated the result directly at their roots.
 
-load "HybridDecomposition.m2";
-load "../assets/examples/steiner.m2";
-load "SteinerGeometricSamples.m2";
+path = prepend("src",path);
+load "src/HybridDecomposition.m2";
+load "examples/steiner.m2";
+load "examples/SteinerGeometricSamples.m2";
 
 SteinerProjectionForms = {
     3*z3+3*z4+z5+5*z6,
