@@ -1,0 +1,109 @@
+\documentclass{weeklyprogress}
+
+\title{Progress Report Week 6}
+\author{Jingyi Long}
+
+\begin{document}
+
+
+\section{The Mathematical Problem in the Paper}
+
+Modulo all the physics behind, the mathematical problem in the Landau discriminant paper is the following: Given $F \in k[\bm{x}, \bm{p}] := k[x_0, \ldots, x_r, p_0, \ldots, p_s]$, homogeneous in both $\bm{x}, \bm{p}$, and $g \in k[\bm{p}]$, homogeneous. Find $\bm{P} \in \mathbb{P}^{s}$ such that
+\[\frac{\partial F}{\partial x_0}(\bm{X}, \bm{P}) = \frac{\partial F}{\partial x_1}(\bm{X}, \bm{P}) = \ldots = \frac{\partial F}{\partial x_r}(\bm{X}, \bm{P}) = 0, g(\bm{X}, \bm{P}) \ne 0\]
+for some $\bm{X} \in \prod\limits_{r}$. Geoemetrically, such parameters $\bm{P}$ guarantees the hypersurface $V(F(-, \bm{P}))$ is non-singular (assuming we are talking about some nice field like $k = \mathbb{C}$).
+
+Removing $V(g)$ can be achieved by introducing a new variable. We define
+\[X = V \left(\frac{\partial F}{\partial x_0}, \frac{\partial F}{\partial x_1}, \ldots, \frac{\partial F}{\partial x_r}, 1 - y g \right) \subset \mathbb{P}^{r} \times \mathbb{P}^{s} \times \mathbb{C}\]
+to be the \emph{incidence variety}. Then we are looking for $\pi_2 (X)$.
+
+Moreover, the paper focuses on $Y$, the $(s - 1)$-dimensional part of $\pi_2 (X)$. So it is a hypersurface and can be described by a homogeneous polynomial $\Delta \in k[\bm{p}]$, i.e. $\overline{Y} = V(\Delta)$.
+
+\subsection{Symbolic Methods}
+
+By eliminating theory (I believe ``The closure theorem'' is the name), if we have $X \subset \mathbb{C}^{n} \times \mathbb{C}^m$, defined by $I \trianglelefteq k[\bm{x}, \bm{y}] := k[x_1, \ldots, x_n, y_1, \ldots, y_m]$, then
+\[\overline{\pi_2(X)} = V(I \cap k[y_1, \ldots, y_m]).\]
+So we only need to eliminate the variables.
+
+\subsection{Numerical Methods}
+
+Basically, the numerical method in the paper is
+\begin{enumerate}
+  \item sample enough points on $Y$,
+  \item interpolate them with polynomial $\Delta$,
+  \item recover the polynomial of with rational coefficients by rationalizing the coefficients.
+\end{enumerate}
+
+\paragraph{Sampling points} We sample points by intersecting $Y$ with generic subspaces of $\mathbb{P}^{s}$. Since $Y$ is of codimension $1$, we should intersect $Y$ with generic lines $L \subset \mathbb{P}^{s}$, defined by $s - 1$ equations in $\bm{p}$. By genericity, $L$ will avoid all lower dimensional components of $\pi_2(X)$, so we have
+\[Y \cap L = \pi_2(X) \cap L = \pi_2 (X \cap \pi_2 ^{-1}(L))\]
+So we may intersect $X$ with $\pi_2 ^{-1}(L)$, the latter is defined by the same set of equations for $\bm{p}$, we then project them into $\mathbb{P}^{s}$ to get $Y$.
+
+After we get the intersection of $Y$ with one generic line $L$, we can pick another generic line $L'$ and homotope $L$ to $L'$, therefore getting a lot of sample points on $Y$ along the homotopy.
+
+\paragraph{Interpolation} We need to determine the degree of $\Delta$, but this is exactly the number of distinct points in $Y \cap L$, for generic $L$. We then can write down the form of the polynomial and do linear algebra to recover the coefficients.
+
+\section{Recovering Equation from Less Points}
+
+Suppose we want to recover an integral polynomial $\Delta \in k[\bm{x}] = k[x_1, \ldots, x_n]$ of total degree $d$. With all affine monomials of degree at most $d$, the evaluation matrix has $M=\binom{n+d}{d}$ columns. Dense interpolation needs $M-1$ independent evaluation equations to determine the coefficients up to scale. LLL can sometimes recover the equation from fewer points by using the integrality of the coefficients.
+
+\begin{algorithm}[LLL reconstruction from random line intersections]
+Given an integral polynomial $\Delta$ of known degree $d$, recover its monomial coefficient vector $\bm{c}$ as follows:
+\begin{enumerate}[start=0]
+  \item Initialize $A$ as a matrix with no rows and one column for each monomial of degree at most $d$.
+  \item \label{step:week6-random-line} Pick a line $L$ randomly.
+  \item Compute one point $\bm{P}$ in $L \cap V(\Delta)$.
+  \item Append to $A$ the row of monomial evaluations at $\bm{P}$.
+  \item Solve $A \bm{c} = 0$ using LLL.
+  \item If the solution agrees with the one from the previous iteration, return $\bm{c}$. Otherwise, return to Step~\ref{step:week6-random-line}.
+\end{enumerate}
+\end{algorithm}
+
+
+\subsection{Toy Examples}
+
+We ran the Macaulay2 implementation with random seed $29$ and $300$-bit working precision. At each iteration we selected the primitive degree-$d$ relation of smallest Euclidean coefficient norm among the candidates returned by the LLL routine. We stopped when the same normalized relation appeared in two consecutive iterations.
+
+We tested the nodal cubic $g=y^2-x^2(x+1)$, its square $g^2$, and two polynomials in four variables. The latter were the quintic $f_5$ and the cubic $f_3$ with six-digit coefficients given by
+\begin{align*}
+ f_5 &= w^2-(x^5+2x^2yz-3xy^2+yz^2+z^2+y+1),\\
+ f_3 &= 100003w^2-\bigl(900001x^3+730019xyz-520021xy\\
+     &\hspace{9em}{}+410029yz+310049z^2+230003y+110017\bigr).
+\end{align*}
+
+\begin{center}
+\begin{tabular}{lrrrrl}
+\hline
+Input & Variables & Degree & Samples & Columns of $A$ & Returned polynomial \\
+\hline
+Nodal cubic $g$ & 2 & 3 & 2 & 10 & $-g$ \\
+Quintic $f_5$ & 4 & 5 & 2 & 126 & $-f_5$ \\
+Six-digit cubic $f_3$ & 4 & 3 & 6 & 35 & $-f_3$ \\
+Squared nodal cubic $g^2$ & 2 & 6 & 2 & 28 & $-y^3g$ \\
+\hline
+\end{tabular}
+\end{center}
+
+The first three tests recovered the input up to sign. For $g^2$, the returned polynomial $-y^3g$ also has degree six and vanishes on $V(g)$, with a smaller coefficient norm than $g^2$. Since $V(g^2)=V(g)$ as sets, ordinary point evaluations carry no information about the multiplicity two. For every cubic $q$, the degree-six polynomial $qg$ satisfies the same vanishing conditions. Agreement between successive candidates is therefore only a heuristic for recovery.
+
+
+\section{Replacing the Numerical Part with LLL}
+
+We can use the idea from the previous section to replace dense interpolation with LLL.
+
+\begin{algorithm}[Landau discriminant reconstruction from line slices]
+Assume the degree $d$ of the Landau discriminant $\Delta$ is known. Order the degree-$d$ monomials $m_1,\ldots,m_M$ in $p_0,\ldots,p_s$, where $M=\binom{s+d}{d}$. Use a fixed affine chart $p_0=1$ to normalize the sample points.
+\begin{enumerate}[start=0]
+  \item Initialize $A$ as a $0\times M$ matrix, the set of sampled points as empty, and the previous candidate as unset.
+  \item \label{step:landau-sample-line} Choose a new generic line $L$ in parameter space. Numerically solve the incidence equations on $\pi_2^{-1}(L)$ with $g\ne 0$, then project the solutions onto $L$.
+  \item Keep all distinct projected points in the chosen chart that have not already been sampled. For each such point $\bm{P}$, append $(m_1(\bm{P}),\ldots,m_M(\bm{P}))$ to $A$ and record $\bm{P}$. If this line gives no new points, return to Step~\ref{step:landau-sample-line}.
+  \item Use LLL on the full accumulated matrix $A$ to find approximate integer relations $A\bm{c}\approx 0$. Normalize each nonzero candidate by dividing by the gcd of its entries and choosing the sign so that its first nonzero entry is positive. Choose the candidate of smallest Euclidean norm, breaking ties lexicographically. If no candidate is found, leave the current candidate unset.
+  \item If the current and previous candidates are both set and equal, return $\sum_{j=1}^M c_j m_j$. Otherwise store the current candidate as the previous one and return to Step~\ref{step:landau-sample-line}.
+\end{enumerate}
+\end{algorithm}
+
+\subsection{Acnode experiment}
+
+We tested Algorithm~3.1 on the degree-$12$ Acnode Landau discriminant in the four parameters $s,t,M,m$, using the chart $t=1$. The evaluation matrix has $\binom{15}{12}=455$ monomial columns. We used the product of the two known Acnode factors as the reference for checking the reconstructed equation up to a nonzero scalar. \textbf{The reconstruction failed.} We completed the first iteration and stopped the run during the second iteration before obtaining a verified equation.
+
+The cost of LLL was the main bottleneck. To measure it separately from numerical sampling, we built evaluation matrices from reference intersections with the same lines. A single LLL reduction on the lattice built from the $12\times455$ evaluation matrix took about $50$ seconds. With two lines, the integer-relation routine exceeded a five-minute time limit on the $24\times455$ evaluation matrix. The routine performs two LLL reductions at different scales in each reconstruction iteration.
+
+\end{document}
